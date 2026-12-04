@@ -14,7 +14,18 @@ import {
   UploadOutlined,
 } from "@ant-design/icons";
 import { useState } from "react";
-import { Alert, Button, Card, Col, Divider, Form, Input, Row, Tag } from "antd";
+import {
+  Alert,
+  App,
+  Button,
+  Card,
+  Col,
+  Divider,
+  Form,
+  Input,
+  Row,
+  Tag,
+} from "antd";
 import { env } from "@/shared/env";
 
 const backupItems: Array<{ Icon: typeof SlidersOutlined; title: string }> = [
@@ -39,57 +50,136 @@ function getBackupFilename() {
   return `mixtv-backup-${timestamp}.json`;
 }
 
+async function readApiErrorMessage(response: Response, fallback: string) {
+  try {
+    const data = (await response.json()) as { message?: unknown };
+    return typeof data.message === "string" && data.message.trim()
+      ? data.message
+      : fallback;
+  } catch {
+    return fallback;
+  }
+}
+
 export function DataMigrationPanel() {
+  const { message: msg } = App.useApp();
   const [exportForm] = Form.useForm<ExportBackupFormValues>();
   const [importForm] = Form.useForm<ImportBackupFormValues>();
   const [importFile, setImportFile] = useState<File | null>(null);
   const [statusMessage, setStatusMessage] = useState("等待操作");
+  const [isExporting, setIsExporting] = useState(false);
+  const [isImporting, setIsImporting] = useState(false);
   const exportPassword = Form.useWatch("password", exportForm);
   const importPassword = Form.useWatch("password", importForm);
 
-  const exportBackup = () => {
-    const payload = {
-      app: env.NEXT_PUBLIC_SITE_NAME,
-      version: 1,
-      exportedAt: new Date().toISOString(),
-      includes: backupItems.map((item) => item.title),
-    };
-    const blob = new Blob([JSON.stringify(payload, null, 2)], {
-      type: "application/json",
-    });
-    const url = URL.createObjectURL(blob);
-    const link = document.createElement("a");
+  const exportBackup = async (values: ExportBackupFormValues) => {
+    setIsExporting(true);
 
-    link.href = url;
-    link.download = getBackupFilename();
-    link.click();
-    URL.revokeObjectURL(url);
-    setStatusMessage("备份文件已生成");
+    try {
+      const response = await fetch("/api/admin/migration/export", {
+        body: JSON.stringify({ password: values.password }),
+        headers: {
+          Accept: "application/json",
+          "Content-Type": "application/json",
+        },
+        method: "POST",
+      });
+
+      if (!response.ok) {
+        throw new Error(
+          await readApiErrorMessage(response, "备份导出失败"),
+        );
+      }
+
+      const payload = (await response.json()) as unknown;
+      const blob = new Blob([JSON.stringify(payload, null, 2)], {
+        type: "application/json",
+      });
+      const url = URL.createObjectURL(blob);
+      const link = document.createElement("a");
+
+      link.href = url;
+      link.download = getBackupFilename();
+      link.click();
+      URL.revokeObjectURL(url);
+
+      setStatusMessage("备份文件已导出");
+      msg.success("备份文件已导出");
+    } catch (error) {
+      const message =
+        error instanceof Error ? error.message : "备份导出失败";
+      setStatusMessage("导出失败");
+      msg.error(message);
+    } finally {
+      setIsExporting(false);
+    }
   };
 
-  const importBackup = () => {
+  const importBackup = async (values: ImportBackupFormValues) => {
     if (!importFile) {
       setStatusMessage("请选择备份文件");
+      msg.error("请选择备份文件");
       return;
     }
 
-    setStatusMessage(`已选择 ${importFile.name}，等待接入导入接口`);
+    let backupPayload: unknown;
+
+    try {
+      const text = await importFile.text();
+      backupPayload = JSON.parse(text) as unknown;
+    } catch {
+      setStatusMessage("备份文件格式无效");
+      msg.error("备份文件不是有效的 JSON 格式");
+      return;
+    }
+
+    setIsImporting(true);
+
+    try {
+      const response = await fetch("/api/admin/migration/import", {
+        body: JSON.stringify({
+          password: values.password,
+          backup: backupPayload,
+        }),
+        headers: {
+          Accept: "application/json",
+          "Content-Type": "application/json",
+        },
+        method: "POST",
+      });
+
+      if (!response.ok) {
+        throw new Error(
+          await readApiErrorMessage(response, "数据备份导入失败"),
+        );
+      }
+
+      setStatusMessage("数据备份已导入");
+      msg.success("数据备份已导入");
+      setImportFile(null);
+      importForm.resetFields();
+    } catch (error) {
+      const message =
+        error instanceof Error ? error.message : "数据备份导入失败";
+      setStatusMessage("导入失败");
+      msg.error(message);
+    } finally {
+      setIsImporting(false);
+    }
   };
 
   return (
     <Card>
       <div className="flex flex-col">
         <div className="flex flex-wrap items-start justify-between gap-4">
-          <div className="space-y-3">
+          <div className="space-y-2">
             <div className="flex items-center gap-3">
-              <SyncOutlined className="text-2xl text-accent" />
-              <div>
-                <h2 className="text-2xl font-semibold tracking-tight text-foreground md:text-3xl">
-                  数据迁移
-                </h2>
-              </div>
+              <SyncOutlined className="text-xl text-accent" />
+              <h2 className="text-xl font-semibold tracking-tight text-foreground md:text-2xl">
+                数据迁移
+              </h2>
             </div>
-            <p className="max-w-3xl text-sm leading-7 text-default-600 md:text-base">
+            <p className="max-w-3xl text-sm leading-6 text-muted">
               数据迁移操作请谨慎，导入前确认备份来源并保存当前重要数据。
             </p>
           </div>
@@ -113,7 +203,7 @@ export function DataMigrationPanel() {
 
         <Row gutter={[16, 16]} className="mt-5">
           <Col xs={24} lg={12}>
-            <section className="overflow-hidden rounded-lg border border-(--ant-color-border) bg-surface p-5">
+            <section className="overflow-hidden rounded-xl border border-(--ant-color-border) bg-surface p-5">
               <div className="flex items-start gap-3 border-b border-(--ant-color-border) p-4">
                 <span className="flex h-10 w-10 shrink-0 items-center justify-center rounded-lg bg-accent/10 text-accent">
                   <UploadOutlined className="text-lg" />
@@ -122,7 +212,7 @@ export function DataMigrationPanel() {
                   <p className="mb-0! text-sm font-medium text-foreground">
                     数据导出
                   </p>
-                  <p className="mt-1 text-xs leading-5 text-default-500">
+                  <p className="mt-1 text-xs leading-5 text-muted">
                     输入密码后生成本地备份文件。
                   </p>
                 </div>
@@ -132,7 +222,7 @@ export function DataMigrationPanel() {
                 className="p-4"
                 form={exportForm}
                 layout="vertical"
-                onFinish={exportBackup}
+                onFinish={(values) => void exportBackup(values)}
                 requiredMark={false}
               >
                 <Form.Item
@@ -145,8 +235,9 @@ export function DataMigrationPanel() {
                 </Form.Item>
 
                 <Button
-                  disabled={!exportPassword}
+                  disabled={!exportPassword || isExporting}
                   htmlType="submit"
+                  loading={isExporting}
                   type="primary"
                   block
                   icon={<DownloadOutlined />}
@@ -158,7 +249,7 @@ export function DataMigrationPanel() {
           </Col>
 
           <Col xs={24} lg={12}>
-            <section className="overflow-hidden rounded-lg border border-(--ant-color-border) bg-surface p-5">
+            <section className="overflow-hidden rounded-xl border border-(--ant-color-border) bg-surface p-5">
               <div className="flex items-start gap-3 border-b border-(--ant-color-border) p-4">
                 <span className="flex h-10 w-10 shrink-0 items-center justify-center rounded-lg bg-accent/10 text-accent">
                   <LoginOutlined className="text-lg" />
@@ -167,7 +258,7 @@ export function DataMigrationPanel() {
                   <p className="mb-0! text-sm font-medium text-foreground">
                     数据导入
                   </p>
-                  <p className="mt-1 text-xs leading-5 text-default-500">
+                  <p className="mt-1 text-xs leading-5 text-muted">
                     导入会覆盖现有数据。
                   </p>
                 </div>
@@ -177,7 +268,7 @@ export function DataMigrationPanel() {
                 className="p-4"
                 form={importForm}
                 layout="vertical"
-                onFinish={importBackup}
+                onFinish={(values) => void importBackup(values)}
                 requiredMark={false}
               >
                 <Form.Item
@@ -207,8 +298,9 @@ export function DataMigrationPanel() {
                 </Form.Item>
 
                 <Button
-                  disabled={!importFile || !importPassword}
+                  disabled={!importFile || !importPassword || isImporting}
                   htmlType="submit"
+                  loading={isImporting}
                   type="primary"
                   block
                   icon={<UploadOutlined />}
@@ -228,12 +320,12 @@ export function DataMigrationPanel() {
             <p className="mb-0! text-sm font-medium text-foreground">
               备份内容
             </p>
-            <span className="text-sm text-default-500">
+            <span className="text-sm text-muted">
               导出和导入会覆盖以下数据范围
             </span>
           </div>
 
-          <div className="grid overflow-hidden rounded-lg border border-(--ant-color-border) bg-surface sm:grid-cols-2 xl:grid-cols-5">
+          <div className="grid overflow-hidden rounded-xl border border-(--ant-color-border) bg-surface sm:grid-cols-2 xl:grid-cols-5">
             {backupItems.map((item) => {
               const Icon = item.Icon;
 
@@ -249,7 +341,7 @@ export function DataMigrationPanel() {
                     <span className="block text-sm font-medium text-foreground">
                       {item.title}
                     </span>
-                    <span className="mt-0.5 inline-flex items-center gap-1 text-xs text-default-500">
+                    <span className="mt-0.5 inline-flex items-center gap-1 text-xs text-muted">
                       <CheckCircleFilled className="text-[10px] text-accent" />
                       已纳入备份
                     </span>
