@@ -97,7 +97,67 @@ function AntdThemeBridge({ children }: { children: ReactNode }) {
             : antdTheme.defaultAlgorithm,
           hashed: false,
           token: {
-            colorPrimary: "#0f9d83",
+            colorPrimary: isDark ? "#e5484d" : "#d6363c",
+            colorTextLightSolid: "#ffffff",
+            borderRadius: 12,
+            borderRadiusLG: 18,
+            borderRadiusSM: 10,
+            colorBgContainer: isDark
+              ? "rgba(22, 24, 31, 0.84)"
+              : "rgba(255, 255, 255, 0.86)",
+            colorBgElevated: isDark
+              ? "rgba(26, 29, 38, 0.92)"
+              : "rgba(255, 255, 255, 0.94)",
+            colorBorder: isDark
+              ? "rgba(255, 255, 255, 0.1)"
+              : "rgba(17, 19, 24, 0.1)",
+            colorBorderSecondary: isDark
+              ? "rgba(255, 255, 255, 0.07)"
+              : "rgba(17, 19, 24, 0.06)",
+            colorSplit: isDark
+              ? "rgba(255, 255, 255, 0.08)"
+              : "rgba(17, 19, 24, 0.07)",
+            colorFillAlter: isDark
+              ? "rgba(32, 36, 46, 0.6)"
+              : "rgba(242, 243, 246, 0.72)",
+          },
+          components: {
+            Button: {
+              primaryColor: "#ffffff",
+            },
+            Card: {
+              colorBgContainer: "transparent",
+            },
+            Modal: {
+              contentBg: isDark
+                ? "rgba(26, 29, 38, 0.92)"
+                : "rgba(255, 255, 255, 0.94)",
+              headerBg: "transparent",
+            },
+            Drawer: {
+              colorBgElevated: isDark
+                ? "rgba(26, 29, 38, 0.92)"
+                : "rgba(255, 255, 255, 0.94)",
+            },
+            Select: {
+              colorBgContainer: isDark
+                ? "rgba(28, 31, 40, 0.82)"
+                : "rgba(242, 243, 246, 0.84)",
+              colorBgElevated: isDark
+                ? "rgba(26, 29, 38, 0.95)"
+                : "rgba(255, 255, 255, 0.96)",
+            },
+            Input: {
+              colorBgContainer: isDark
+                ? "rgba(28, 31, 40, 0.82)"
+                : "rgba(242, 243, 246, 0.84)",
+            },
+            Table: {
+              colorBgContainer: "transparent",
+              headerBg: isDark
+                ? "rgba(32, 36, 46, 0.68)"
+                : "rgba(242, 243, 246, 0.84)",
+            },
           },
         }}
         modal={{

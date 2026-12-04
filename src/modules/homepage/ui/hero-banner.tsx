@@ -34,7 +34,7 @@ export function HeroBanner({ items }: HeroBannerProps) {
   });
 
   return (
-    <div className="relative mb-8 h-[70vh] w-full overflow-hidden rounded-lg bg-surface-secondary">
+    <div className="relative mb-8 h-[64vh] min-h-[420px] max-h-[680px] w-full overflow-hidden rounded-3xl border border-(--glass-border) bg-surface text-foreground shadow-(--glass-shadow-elevated)">
       {/* Backdrop Image */}
       <div className="absolute inset-0">
         <Image
@@ -46,34 +46,33 @@ export function HeroBanner({ items }: HeroBannerProps) {
           sizes="100vw"
           onError={() => setImageError(true)}
         />
+        <div className="absolute inset-0 bg-linear-to-t from-black/85 via-black/40 to-transparent" />
+        <div className="absolute inset-0 bg-linear-to-r from-black/70 via-black/25 to-transparent" />
       </div>
 
       {/* Content */}
-      <div className="relative flex h-full items-end p-8 md:p-12">
+      <div className="relative flex h-full items-end p-6 md:p-12">
         <div className="max-w-2xl">
-          {/* Frosted Info Panel */}
-          <div className="rounded-lg bg-surface/85 p-6 shadow-lg backdrop-blur-md">
-            <h2 className="mb-4 text-4xl font-bold text-foreground md:text-5xl">
-              {currentItem.title}
-            </h2>
-            <div className="flex items-center gap-4 mb-4">
-              <span className="text-lg font-semibold text-accent">
-                ⭐ {currentItem.rating.toFixed(1)}
-              </span>
-              <span className="text-sm uppercase text-muted">
-                {currentItem.type}
-              </span>
-            </div>
-            <p className="text-base leading-relaxed text-muted line-clamp-3">
-              {currentItem.description}
-            </p>
+          <div className="mb-3 flex flex-wrap items-center gap-2.5">
+            <span className="inline-flex items-center gap-1 rounded-full bg-accent/20 px-2.5 py-0.5 text-sm font-semibold text-accent ring-1 ring-accent/35 backdrop-blur-md tabular-nums">
+              ★ {currentItem.rating.toFixed(1)}
+            </span>
+            <span className="rounded-full bg-white/12 px-2.5 py-0.5 text-xs font-medium uppercase tracking-wider text-white/85 backdrop-blur-md">
+              {currentItem.type}
+            </span>
           </div>
+          <h2 className="mb-3 text-3xl font-bold tracking-tight text-white drop-shadow-sm md:text-5xl">
+            {currentItem.title}
+          </h2>
+          <p className="text-sm leading-relaxed text-white/80 line-clamp-3 md:text-base">
+            {currentItem.description}
+          </p>
         </div>
       </div>
 
       {/* Dot Indicators */}
       {items.length > 1 && (
-        <div className="absolute bottom-4 right-4 flex gap-2">
+        <div className="liquid-glass-subtle absolute bottom-5 right-5 flex gap-2 rounded-full px-3 py-2">
           {items.map((_, index) => (
             <button
               key={index}
@@ -81,10 +80,10 @@ export function HeroBanner({ items }: HeroBannerProps) {
                 setImageError(false);
                 setCurrentIndex(index);
               }}
-              className={`w-2 h-2 rounded-full transition-all ${
+              className={`h-2 rounded-full transition-[width,background-color] duration-300 ${
                 index === currentIndex
-                  ? "bg-accent w-8"
-                  : "bg-muted/50 hover:bg-muted/75"
+                  ? "w-8 bg-accent"
+                  : "w-2 bg-white/45 hover:bg-white/75"
               }`}
               aria-label={`Go to slide ${index + 1}`}
             />

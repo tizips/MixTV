@@ -22,7 +22,7 @@ type StatsDashboardProps = {
   overview: TrafficOverview;
 };
 
-const dashboardCardClassName = "border border-default-200 bg-surface";
+const dashboardCardClassName = "liquid-glass rounded-2xl";
 
 const numberFormatter = new Intl.NumberFormat("zh-CN");
 
@@ -285,7 +285,7 @@ function MetricCard({
 }) {
   return (
     <Card
-      className="border border-default-200 bg-surface shadow-sm"
+      className="liquid-glass rounded-2xl"
       styles={{ body: { padding: 20 } }}
       title={
         <div className="grid grid-cols-[2.8rem_minmax(0,1fr)] items-start gap-3">
@@ -295,15 +295,15 @@ function MetricCard({
             <Icon className="text-lg" />
           </span>
           <div className="grid min-w-0 gap-1">
-            <p className="text-sm font-medium text-default-500">{title}</p>
-            <p className="text-xs leading-5 text-default-500">{description}</p>
+            <p className="text-sm font-medium text-muted">{title}</p>
+            <p className="text-xs leading-5 text-muted">{description}</p>
           </div>
         </div>
       }
       extra={<Tag color="processing">KPI</Tag>}
     >
       <div className="flex items-end justify-between gap-3">
-        <p className="text-3xl font-semibold tracking-tight text-foreground">
+        <p className="text-3xl font-semibold tracking-tight text-foreground tabular-nums">
           {value}
         </p>
       </div>
@@ -328,15 +328,15 @@ function MinuteSummary({
       : 0;
 
   return (
-    <div className="rounded-2xl border border-(--ant-color-border) bg-background/70 px-4 py-4">
+    <div className="liquid-glass-subtle rounded-2xl px-4 py-4">
       <div className="flex items-center justify-between gap-3">
-        <p className="text-sm font-medium text-default-500">{label}</p>
+        <p className="text-sm font-medium text-muted">{label}</p>
         <span className={`inline-flex h-2.5 w-2.5 rounded-full ${tone}`} />
       </div>
-      <p className="mt-2 text-2xl font-semibold tracking-tight text-foreground">
+      <p className="mt-2 text-2xl font-semibold tracking-tight text-foreground tabular-nums">
         {formatCount(metric.count)} 次
       </p>
-      <p className="mt-1 text-xs leading-5 text-default-500">
+      <p className="mt-1 text-xs leading-5 text-muted tabular-nums">
         成功率 {formatPercent(successRate)} · 平均{" "}
         {metric.averageDurationMs > 0
           ? `${Math.round(metric.averageDurationMs)}ms`
@@ -393,7 +393,7 @@ function TimelineChart({ points }: { points: TrafficTimelinePoint[] }) {
                 key={`${point.dayKey}-${point.minuteKey}`}
                 className="flex w-[38px] flex-col items-center gap-2"
               >
-                <div className="flex h-36 w-full flex-col justify-end overflow-hidden rounded-full bg-default-100/80">
+                <div className="flex h-36 w-full flex-col justify-end overflow-hidden rounded-full bg-surface-secondary">
                   {thirdPartyHeight > 0 ? (
                     <div
                       className="w-full rounded-t-full bg-amber-500/85"
@@ -413,7 +413,7 @@ function TimelineChart({ points }: { points: TrafficTimelinePoint[] }) {
                     />
                   ) : null}
                 </div>
-                <p className="h-8 text-[10px] leading-4 text-default-400">
+                <p className="h-8 text-[10px] leading-4 text-muted tabular-nums">
                   {showLabel ? point.label : ""}
                 </p>
               </div>
@@ -447,11 +447,11 @@ export function StatsDashboard({ overview }: StatsDashboardProps) {
   };
 
   return (
-    <div className="relative overflow-hidden bg-background">
-      <section className="relative mx-auto w-full max-w-6xl px-4 py-8 md:px-6 lg:px-8">
+    <div className="relative overflow-hidden">
+      <section className="relative mx-auto w-full max-w-6xl px-4 py-6 md:px-6 lg:px-8">
         <header className="grid gap-6 xl:grid-cols-[minmax(0,1.15fr)_360px]">
           <Card
-            className={`${dashboardCardClassName} shadow-lg`}
+            className={dashboardCardClassName}
             styles={{ body: { padding: 0 } }}
           >
             <div className="flex flex-col gap-4 p-6 pb-0 md:p-8 md:pb-0">
@@ -460,15 +460,15 @@ export function StatsDashboard({ overview }: StatsDashboardProps) {
                   <div className="flex items-center gap-3">
                     <BarChartOutlined className="text-2xl text-accent" />
                     <div>
-                      <p className="text-sm font-medium uppercase tracking-[0.28em] text-default-500">
+                      <p className="text-sm font-medium uppercase tracking-[0.28em] text-muted">
                         最近 7 天总览
                       </p>
-                      <h1 className="text-3xl font-semibold tracking-tight text-foreground md:text-5xl">
+                      <h1 className="text-2xl font-semibold tracking-tight text-foreground md:text-3xl">
                         运营口径
                       </h1>
                     </div>
                   </div>
-                  <p className="max-w-3xl text-sm leading-7 text-default-600 md:text-base">
+                  <p className="max-w-3xl text-sm leading-7 text-muted md:text-base">
                     统计页面访问、API 流量和第三方资源站请求，保留最近 7
                     天，按分钟聚合。页面与接口耗时会一起呈现，方便快速判断流量高峰和失败波动。
                   </p>
@@ -509,13 +509,13 @@ export function StatsDashboard({ overview }: StatsDashboardProps) {
                 />
               </div>
 
-              <div className="flex flex-wrap items-center gap-2 text-sm text-default-500">
+              <div className="flex flex-wrap items-center gap-2 text-sm text-muted">
                 <Tag color="processing">页面</Tag>
                 <span>停留时长</span>
-                <span className="text-default-300">·</span>
+                <span className="text-muted/60">·</span>
                 <Tag>API</Tag>
                 <span>请求耗时</span>
-                <span className="text-default-300">·</span>
+                <span className="text-muted/60">·</span>
                 <Tag color="warning">第三方</Tag>
                 <span>请求耗时</span>
               </div>
@@ -527,7 +527,7 @@ export function StatsDashboard({ overview }: StatsDashboardProps) {
               <div className="px-5 pt-5">
                 <div className="flex items-center justify-between gap-3">
                   <div>
-                    <p className="text-sm font-medium text-default-500">
+                    <p className="text-sm font-medium text-muted">
                       最近 7 天
                     </p>
                     <p className="text-base font-semibold text-foreground">
@@ -542,23 +542,23 @@ export function StatsDashboard({ overview }: StatsDashboardProps) {
               <Divider className="my-3" />
               <div className="grid gap-3 px-5 pb-5 text-center">
                 <div className="relative min-h-[8rem] w-full overflow-hidden rounded-2xl bg-accent/10 px-6 py-4">
-                  <p className="absolute left-6 top-4 text-xs font-medium uppercase tracking-[0.24em] text-default-500">
+                  <p className="absolute left-6 top-4 text-xs font-medium uppercase tracking-[0.24em] text-muted">
                     总请求
                   </p>
                   <div className="flex min-h-[8rem] w-full items-center justify-center">
-                    <p className="text-4xl font-semibold tracking-tight text-foreground">
+                    <p className="text-4xl font-semibold tracking-tight text-foreground tabular-nums">
                       {formatCount(totals.all.count)} 次
                     </p>
                   </div>
                 </div>
-                <p className="text-sm text-default-600">
+                <p className="text-sm text-muted tabular-nums">
                   平均{" "}
                   {totals.all.averageDurationMs > 0
                     ? `${Math.round(totals.all.averageDurationMs)}ms`
                     : "0ms"}{" "}
                   · 成功率 {formatPercent(apiShare)}
                 </p>
-                <p className="text-xs text-default-500">近 7 天 · 分钟级</p>
+                <p className="text-xs text-muted">近 7 天 · 分钟级</p>
               </div>
             </Card>
           </div>
@@ -593,21 +593,21 @@ export function StatsDashboard({ overview }: StatsDashboardProps) {
             <div className="flex flex-col gap-3 px-5 pb-2 pt-5">
               <div className="flex items-center justify-between gap-3">
                 <div>
-                  <p className="text-sm font-medium text-default-500">每小时</p>
+                  <p className="text-sm font-medium text-muted">每小时</p>
                   <p className="text-base font-semibold text-foreground">
                     最近 12 小时访问波形
                   </p>
                 </div>
                 <Tag color="processing">12 小时窗口</Tag>
               </div>
-              <p className="text-sm leading-6 text-default-500">
+              <p className="text-sm leading-6 text-muted">
                 这里展示每小时的总请求量，颜色区分页面、API 和第三方请求。
               </p>
             </div>
             <Divider className="my-3" />
             <div className="grid gap-4 px-5 py-5">
               <TimelineChart points={hourlyTimeline} />
-              <div className="flex flex-wrap items-center gap-3 text-xs text-default-500">
+              <div className="flex flex-wrap items-center gap-3 text-xs text-muted">
                 <span className="inline-flex items-center gap-2">
                   <span className="h-2.5 w-2.5 rounded-full bg-accent" />
                   页面
@@ -629,7 +629,7 @@ export function StatsDashboard({ overview }: StatsDashboardProps) {
           <div className="px-5 pb-2 pt-5">
             <div className="flex items-center justify-between gap-3">
               <div>
-                <p className="text-sm font-medium text-default-500">7 天明细</p>
+                <p className="text-sm font-medium text-muted">7 天明细</p>
                 <p className="text-base font-semibold text-foreground">
                   按天汇总表
                 </p>
@@ -643,7 +643,7 @@ export function StatsDashboard({ overview }: StatsDashboardProps) {
           <div className="overflow-x-auto px-5 py-4">
             <table className="min-w-full border-separate border-spacing-0 text-sm">
               <thead>
-                <tr className="text-left text-xs uppercase tracking-[0.24em] text-default-400">
+                <tr className="text-left text-xs uppercase tracking-[0.24em] text-muted">
                   <th className="border-b border-(--ant-color-border) px-3 py-3 font-medium">
                     日期
                   </th>
@@ -699,19 +699,19 @@ export function StatsDashboard({ overview }: StatsDashboardProps) {
                       <td className="border-b border-(--ant-color-border) px-3 py-3 font-medium text-foreground">
                         {formatDayLabel(day.dayKey)}
                       </td>
-                      <td className="border-b border-(--ant-color-border) px-3 py-3 text-default-600">
+                      <td className="border-b border-(--ant-color-border) px-3 py-3 text-muted tabular-nums">
                         {formatCount(day.page.count)} 次
                       </td>
-                      <td className="border-b border-(--ant-color-border) px-3 py-3 text-default-600">
+                      <td className="border-b border-(--ant-color-border) px-3 py-3 text-muted tabular-nums">
                         {formatCount(day.api.count)} 次
                       </td>
-                      <td className="border-b border-(--ant-color-border) px-3 py-3 text-default-600">
+                      <td className="border-b border-(--ant-color-border) px-3 py-3 text-muted tabular-nums">
                         {formatCount(day.thirdParty.count)} 次
                       </td>
-                      <td className="border-b border-(--ant-color-border) px-3 py-3 text-default-600">
+                      <td className="border-b border-(--ant-color-border) px-3 py-3 text-muted tabular-nums">
                         {formatPercent(successRate)}
                       </td>
-                      <td className="border-b border-(--ant-color-border) px-3 py-3 text-default-600">
+                      <td className="border-b border-(--ant-color-border) px-3 py-3 text-muted tabular-nums">
                         {averageDuration > 0 ? `${averageDuration}ms` : "0ms"}
                       </td>
                     </tr>

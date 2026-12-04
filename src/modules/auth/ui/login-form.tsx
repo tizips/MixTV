@@ -43,18 +43,21 @@ export function LoginForm() {
   };
 
   return (
-    <section className="fixed inset-0 z-80 overflow-auto bg-background px-4 py-12 md:px-6 lg:px-8">
+    <section className="app-background fixed inset-0 z-80 overflow-auto px-4 py-12 md:px-6 lg:px-8">
       <div className="mx-auto flex min-h-[calc(100dvh-10rem)] w-full max-w-6xl items-center justify-center">
-        <Card className="w-full max-w-5xl overflow-hidden border border-default-200 bg-surface shadow-lg dark:border-default-700">
+        <Card
+          className="liquid-glass-elevated w-full max-w-5xl overflow-hidden rounded-3xl"
+          styles={{ body: { padding: 0 } }}
+        >
           <Row gutter={0} align="stretch">
             <Col className="hidden md:block" md={12}>
-              <div className="flex h-full flex-col justify-between bg-surface-secondary p-10">
+              <div className="liquid-glass-subtle flex h-full flex-col justify-between rounded-l-3xl border-y-0 border-l-0 p-10">
                 <div>
-                  <span className="inline-flex items-center gap-2 rounded-full border border-accent/15 bg-accent/10 px-3 py-1 text-xs font-semibold uppercase tracking-[0.2em] text-accent">
+                  <span className="inline-flex items-center gap-2 rounded-full border border-accent/20 bg-accent/12 px-3 py-1 text-xs font-semibold uppercase tracking-[0.2em] text-accent">
                     <ApiOutlined />
                     Fresh Login
                   </span>
-                  <h1 className="mt-5 text-5xl leading-[1.1] text-foreground">
+                  <h1 className="mt-5 text-5xl font-semibold tracking-tight leading-[1.1] text-foreground">
                     Welcome
                     <br />
                     back to {env.NEXT_PUBLIC_SITE_NAME}
@@ -64,8 +67,8 @@ export function LoginForm() {
                     and discover new picks curated for your mood.
                   </p>
                 </div>
-                <div className="rounded-2xl border border-accent/45 bg-background p-5">
-                  <p className="text-sm text-default-600">
+                <div className="liquid-glass rounded-2xl p-5">
+                  <p className="text-sm text-muted">
                     <StarFilled className="mr-2 text-accent" />
                     This project is a personal learning demo and is not publicly
                     available. Please do not attempt to access it.

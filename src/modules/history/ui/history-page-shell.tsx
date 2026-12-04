@@ -171,14 +171,14 @@ function HistoryPoster({
           </Tag>
         ) : null}
       </Link>
-      <div className="absolute bottom-2.5 right-2.5 z-20 flex gap-1 opacity-0 transition duration-200 group-hover:opacity-100 focus-within:opacity-100">
+      <div className="absolute bottom-2.5 right-2.5 z-20 flex gap-1.5 opacity-0 transition duration-200 group-hover:opacity-100 focus-within:opacity-100">
         <button
           type="button"
           aria-label={
             isFavorite ? `取消收藏 ${history.title}` : `收藏 ${history.title}`
           }
           aria-pressed={isFavorite}
-          className={`grid h-7 w-7 cursor-pointer place-items-center rounded-full bg-transparent text-sm transition duration-200 hover:scale-110 hover:text-red-500 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-danger disabled:cursor-not-allowed ${isFavorite ? "text-red-500" : "text-white"}`}
+          className={`grid h-7 w-7 cursor-pointer place-items-center rounded-full bg-black/35 text-sm ring-1 ring-white/25 backdrop-blur-md transition duration-200 hover:scale-110 hover:text-red-500 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-danger disabled:cursor-not-allowed ${isFavorite ? "text-red-500" : "text-white"}`}
           disabled={isFavoriting}
           onClick={(event) => {
             event.stopPropagation();
@@ -190,7 +190,7 @@ function HistoryPoster({
         <button
           type="button"
           aria-label={`移除观看记录 ${history.title}`}
-          className="grid h-7 w-7 cursor-pointer place-items-center rounded-full bg-transparent text-sm text-white transition duration-200 hover:scale-110 hover:text-red-500 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-danger disabled:cursor-not-allowed"
+          className="grid h-7 w-7 cursor-pointer place-items-center rounded-full bg-black/35 text-sm text-white ring-1 ring-white/25 backdrop-blur-md transition duration-200 hover:scale-110 hover:text-red-500 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-danger disabled:cursor-not-allowed"
           disabled={isRemoving}
           onClick={(event) => {
             event.stopPropagation();
@@ -220,7 +220,7 @@ function HistoryCard({
   onRemove: (history: HistoryItem) => void;
 }) {
   return (
-    <article className="group grid w-full shrink-0 content-start overflow-hidden rounded-xl bg-surface/80 text-left transition duration-300 hover:-translate-y-1 hover:bg-surface hover:shadow-md">
+    <article className="liquid-glass liquid-glass-interactive group grid w-full shrink-0 content-start overflow-hidden rounded-2xl text-left hover:-translate-y-1">
       <HistoryPoster
         history={history}
         isFavorite={isFavorite}
@@ -261,7 +261,7 @@ function HistoryCard({
 
 function HistoryEmptyState() {
   return (
-    <div className="grid min-h-88 place-items-center rounded-md border border-dashed border-foreground/16 bg-surface/54 px-6 text-center">
+    <div className="liquid-glass grid min-h-88 place-items-center rounded-2xl border-dashed px-6 text-center">
       <div className="grid max-w-md gap-4">
         <span className="mx-auto grid h-14 w-14 place-items-center rounded-full bg-accent/12 text-2xl text-accent">
           <ClockCircleOutlined />
@@ -407,21 +407,28 @@ export function HistoryPageShell() {
   }
 
   return (
-    <section className="min-h-screen w-full px-4 py-8 text-foreground md:px-6 lg:px-8">
-      <div className="mx-auto grid w-full max-w-6xl content-start gap-8">
-        <header className="grid gap-5">
-          <div className="grid gap-3">
+    <section className="min-h-screen w-full px-4 py-6 text-foreground md:px-6 lg:px-8">
+      <div className="mx-auto grid w-full max-w-6xl content-start gap-6">
+        <header className="grid gap-4">
+          <div className="grid gap-2.5">
             <p className="inline-flex items-center gap-2 text-sm font-semibold uppercase text-accent">
               <ClockCircleOutlined />
               {env.NEXT_PUBLIC_SITE_NAME}
             </p>
-            <div className="grid gap-2">
-              <h1 className="text-3xl font-semibold tracking-tight md:text-5xl">
-                观看历史
-              </h1>
-              <p className="max-w-2xl text-sm leading-6 text-muted md:text-base">
-                最近播放过的影片会按时间倒序展示，方便你继续播放或移除记录。
-              </p>
+            <div className="flex flex-wrap items-end justify-between gap-3">
+              <div className="grid gap-1.5">
+                <h1 className="text-2xl font-semibold tracking-tight md:text-3xl">
+                  观看历史
+                </h1>
+                <p className="max-w-2xl text-sm leading-6 text-muted md:text-base">
+                  最近播放过的影片会按时间倒序展示，方便你继续播放或移除记录。
+                </p>
+              </div>
+              {loadState === "ready" && history.length > 0 && (
+                <span className="liquid-glass-subtle rounded-full px-3 py-1 text-xs font-medium text-muted tabular-nums">
+                  共 {history.length} 条
+                </span>
+              )}
             </div>
           </div>
         </header>
@@ -434,7 +441,7 @@ export function HistoryPageShell() {
         )}
 
         {loadState === "loading" && (
-          <div className="grid min-h-88 place-items-center rounded-md bg-surface/54 text-muted">
+          <div className="liquid-glass grid min-h-88 place-items-center rounded-2xl text-muted">
             <div className="inline-flex items-center gap-3 text-sm">
               <SyncOutlined className="animate-spin" />
               正在加载观看历史
@@ -443,7 +450,7 @@ export function HistoryPageShell() {
         )}
 
         {loadState === "error" && (
-          <div className="grid min-h-88 place-items-center rounded-md bg-surface/54 px-6 text-center">
+          <div className="liquid-glass grid min-h-88 place-items-center rounded-2xl px-6 text-center">
             <div className="grid max-w-md gap-3">
               <h2 className="text-xl font-semibold text-foreground">
                 观看历史暂时不可用
@@ -458,7 +465,7 @@ export function HistoryPageShell() {
         {loadState === "ready" && history.length === 0 && <HistoryEmptyState />}
 
         {loadState === "ready" && history.length > 0 && (
-          <div className="grid grid-cols-2 gap-4 sm:grid-cols-3 lg:grid-cols-5 xl:grid-cols-6">
+          <div className="grid grid-cols-2 gap-4 sm:grid-cols-3 md:gap-5 lg:grid-cols-4 xl:grid-cols-5">
             {history.map((item) => (
               <HistoryCard
                 key={createHistoryResourceKey(item)}

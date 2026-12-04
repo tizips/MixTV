@@ -57,14 +57,14 @@ export function ContentCarousel({
   return (
     <section className="pb-8">
       <div className="flex items-center justify-between">
-        <h2 className="inline-flex items-center gap-2 text-2xl font-bold text-foreground">
-          <Icon className={`text-[1.15em] ${iconClass}`} />
+        <h2 className="inline-flex items-center gap-2 text-xl font-semibold tracking-tight text-foreground md:text-2xl">
+          <Icon className={`text-[1.1em] ${iconClass}`} />
           <span>{title}</span>
         </h2>
         {moreLink && (
           <Link
             href={moreLink}
-            className="inline-flex items-center gap-1 text-sm text-muted transition-colors hover:text-foreground"
+            className="liquid-glass-subtle liquid-glass-interactive inline-flex items-center gap-1 rounded-full px-3 py-1 text-sm text-muted hover:text-foreground"
             prefetch={false}
           >
             <span>查看更多</span>

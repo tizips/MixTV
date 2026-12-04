@@ -12,9 +12,11 @@ export function WelcomeBanner({ userName }: WelcomeBannerProps) {
     : `欢迎来到 ${env.NEXT_PUBLIC_SITE_NAME}`;
 
   return (
-    <section className="mb-6 rounded-lg bg-surface p-6 shadow-lg backdrop-blur-md">
-      <h1 className="text-3xl font-bold text-foreground">{greeting}</h1>
-      <p className="mt-2 text-muted">探索精彩影视内容</p>
+    <section className="liquid-glass-subtle mb-6 rounded-2xl bg-surface px-6 py-4">
+      <h1 className="text-xl font-semibold tracking-tight text-foreground md:text-2xl">
+        {greeting}
+      </h1>
+      <p className="mt-1 text-sm text-muted">探索精彩影视内容</p>
     </section>
   );
 }

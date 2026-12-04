@@ -303,7 +303,7 @@ export function HomepageShell({ data, userName }: HomepageShellProps) {
   );
 
   return (
-    <div className="min-h-screen p-4 text-foreground md:p-6 lg:p-12">
+    <div className="mx-auto min-h-screen w-full max-w-6xl px-4 py-6 text-foreground md:px-6 lg:px-8">
       <LoadingOverlay isLoading={isLoading} />
 
       {data.showWelcomeBanner ? <WelcomeBanner userName={userName} /> : null}

@@ -98,7 +98,9 @@ describe("HomepageShell", () => {
     expect(markup).toContain("欢迎");
     expect(markup).toContain(data.heroBanner[0].title);
     expect(markup).not.toContain("继续观看");
-    expect(markup).toContain("min-h-screen p-4 text-foreground");
+    expect(markup).toContain("min-h-screen");
+    expect(markup).toContain("max-w-6xl");
+    expect(markup).toContain("text-foreground");
     expect(markup).not.toContain("homepage-");
     expect(markup).not.toContain("bg-black/30");
   });

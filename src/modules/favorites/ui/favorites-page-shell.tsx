@@ -126,7 +126,7 @@ function FavoritePoster({
         <button
           type="button"
           aria-label={`取消收藏 ${favorite.title}`}
-          className="grid h-7 w-7 cursor-pointer place-items-center rounded-full bg-transparent text-sm text-white/95 transition duration-200 hover:scale-110 hover:text-red-500 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-danger disabled:cursor-not-allowed"
+          className="grid h-7 w-7 cursor-pointer place-items-center rounded-full bg-black/35 text-sm text-white/95 ring-1 ring-white/25 backdrop-blur-md transition duration-200 hover:scale-110 hover:text-red-500 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-danger disabled:cursor-not-allowed"
           disabled={isRemoving}
           onClick={(event) => {
             event.stopPropagation();
@@ -154,7 +154,7 @@ function FavoriteCard({
   onRemove: (favorite: FavoriteItem) => void;
 }) {
   return (
-    <article className="group grid w-full shrink-0 content-start overflow-hidden rounded-xl bg-surface/80 text-left transition duration-300 hover:-translate-y-1 hover:bg-surface hover:shadow-md">
+    <article className="liquid-glass liquid-glass-interactive group grid w-full shrink-0 content-start overflow-hidden rounded-2xl text-left hover:-translate-y-1">
       <FavoritePoster
         favorite={favorite}
         isRemoving={isRemoving}
@@ -190,7 +190,7 @@ function createFavoriteResourceKey(favorite: FavoriteItem) {
 
 function FavoritesEmptyState() {
   return (
-    <div className="grid min-h-88 place-items-center rounded-md border border-dashed border-foreground/16 bg-surface/54 px-6 text-center">
+    <div className="liquid-glass grid min-h-88 place-items-center rounded-2xl border-dashed px-6 text-center">
       <div className="grid max-w-md gap-4">
         <span className="mx-auto grid h-14 w-14 place-items-center rounded-full bg-accent/12 text-2xl text-accent">
           <HeartOutlined />
@@ -287,21 +287,28 @@ export function FavoritesPageShell() {
   }
 
   return (
-    <section className="min-h-screen w-full px-4 py-8 text-foreground md:px-6 lg:px-8">
-      <div className="mx-auto grid w-full max-w-6xl content-start gap-8">
-        <header className="grid gap-5">
-          <div className="grid gap-3">
+    <section className="min-h-screen w-full px-4 py-6 text-foreground md:px-6 lg:px-8">
+      <div className="mx-auto grid w-full max-w-6xl content-start gap-6">
+        <header className="grid gap-4">
+          <div className="grid gap-2.5">
             <p className="inline-flex items-center gap-2 text-sm font-semibold uppercase text-accent">
               <HeartOutlined />
               {env.NEXT_PUBLIC_SITE_NAME}
             </p>
-            <div className="grid gap-2">
-              <h1 className="text-3xl font-semibold tracking-tight md:text-5xl">
-                我的收藏
-              </h1>
-              <p className="max-w-2xl text-sm leading-6 text-muted md:text-base">
-                保存常看的剧集和电影，按最近更新顺序快速回到播放入口。
-              </p>
+            <div className="flex flex-wrap items-end justify-between gap-3">
+              <div className="grid gap-1.5">
+                <h1 className="text-2xl font-semibold tracking-tight md:text-3xl">
+                  我的收藏
+                </h1>
+                <p className="max-w-2xl text-sm leading-6 text-muted md:text-base">
+                  保存常看的剧集和电影，按最近更新顺序快速回到播放入口。
+                </p>
+              </div>
+              {loadState === "ready" && favorites.length > 0 && (
+                <span className="liquid-glass-subtle rounded-full px-3 py-1 text-xs font-medium text-muted tabular-nums">
+                  共 {favorites.length} 部
+                </span>
+              )}
             </div>
           </div>
         </header>
@@ -314,7 +321,7 @@ export function FavoritesPageShell() {
         )}
 
         {loadState === "loading" && (
-          <div className="grid min-h-88 place-items-center rounded-md bg-surface/54 text-muted">
+          <div className="liquid-glass grid min-h-88 place-items-center rounded-2xl text-muted">
             <div className="inline-flex items-center gap-3 text-sm">
               <SyncOutlined className="animate-spin" />
               正在加载收藏
@@ -323,7 +330,7 @@ export function FavoritesPageShell() {
         )}
 
         {loadState === "error" && (
-          <div className="grid min-h-88 place-items-center rounded-md bg-surface/54 px-6 text-center">
+          <div className="liquid-glass grid min-h-88 place-items-center rounded-2xl px-6 text-center">
             <div className="grid max-w-md gap-3">
               <h2 className="text-xl font-semibold text-foreground">
                 收藏暂时不可用
@@ -340,7 +347,7 @@ export function FavoritesPageShell() {
         )}
 
         {loadState === "ready" && favorites.length > 0 && (
-          <div className="grid grid-cols-2 gap-4 sm:grid-cols-3 lg:grid-cols-5 xl:grid-cols-6">
+          <div className="grid grid-cols-2 gap-4 sm:grid-cols-3 md:gap-5 lg:grid-cols-4 xl:grid-cols-5">
             {favorites.map((favorite) => (
               <FavoriteCard
                 key={createFavoriteResourceKey(favorite)}

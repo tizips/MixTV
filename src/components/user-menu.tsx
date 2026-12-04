@@ -162,7 +162,7 @@ export function UserMenu({ userName, isAdmin = false }: UserMenuProps) {
         open={open}
         trigger={["click"]}
         popupRender={(menu) => (
-          <div className="w-60 overflow-hidden rounded-lg bg-(--ant-color-bg-elevated) shadow-lg">
+          <div className="liquid-glass-elevated w-60 overflow-hidden rounded-2xl">
             <div className="px-4 py-4">
               <div className="space-y-2">
                 <p className="text-[11px] text-muted">当前用户</p>
@@ -171,7 +171,7 @@ export function UserMenu({ userName, isAdmin = false }: UserMenuProps) {
                     {userName}
                   </Typography.Text>
                   <Tag
-                    color="cyan"
+                    color="red"
                     className="m-0 rounded-full px-2.5 py-0.5 text-xs"
                   >
                     {permissionLabel}
@@ -185,7 +185,7 @@ export function UserMenu({ userName, isAdmin = false }: UserMenuProps) {
             <div className="p-2">
               <Button
                 danger
-                className="flex h-10 w-full items-center justify-start gap-3"
+                className="flex h-10 w-full items-center justify-start gap-3 rounded-xl"
                 type="text"
                 onClick={() => {
                   setOpen(false);
@@ -201,13 +201,13 @@ export function UserMenu({ userName, isAdmin = false }: UserMenuProps) {
         menu={{
           items,
           onClick: () => setOpen(false),
-          style: { boxShadow: "none" },
+          style: { boxShadow: "none", background: "transparent", border: "none" },
         }}
         onOpenChange={setOpen}
       >
         <Button
           aria-label="打开个人中心"
-          className="flex h-10 w-10 items-center justify-center rounded-full"
+          className="liquid-glass-subtle liquid-glass-interactive flex h-10 w-10 items-center justify-center rounded-full"
           type="text"
           icon={<UserOutlined className="text-2xl" />}
         />
@@ -232,7 +232,7 @@ export function UserMenu({ userName, isAdmin = false }: UserMenuProps) {
           </Button>,
         ]}
       >
-        <p className="text-sm leading-6 text-default-600">
+        <p className="text-sm leading-6 text-muted">
           确定要退出当前账号吗？
         </p>
       </Modal>

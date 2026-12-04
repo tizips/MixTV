@@ -205,7 +205,7 @@ function PlaceholderAdminPanel({ tab }: { tab: AdminTab }) {
               </h2>
             </div>
           </div>
-          <p className="max-w-3xl text-sm leading-7 text-default-600 md:text-base">
+          <p className="max-w-3xl text-sm leading-7 text-muted md:text-base">
             {tab.description}
           </p>
         </div>
@@ -220,12 +220,12 @@ function PlaceholderAdminPanel({ tab }: { tab: AdminTab }) {
             {tab.cards.map((card) => (
               <Card key={card.title}>
                 <div className="px-4 pb-2 pt-4">
-                  <p className="text-sm font-medium text-default-500">
+                  <p className="text-sm font-medium text-muted">
                     {card.title}
                   </p>
                 </div>
                 <div className="px-4 pt-0">
-                  <p className="text-lg font-semibold text-foreground">
+                  <p className="text-lg font-semibold text-foreground tabular-nums">
                     {card.value}
                   </p>
                 </div>
@@ -239,7 +239,7 @@ function PlaceholderAdminPanel({ tab }: { tab: AdminTab }) {
         <Card>
           <div className="px-5 pb-2 pt-5">
             <div>
-              <p className="text-sm font-medium text-default-500">模块摘要</p>
+              <p className="text-sm font-medium text-muted">模块摘要</p>
               <p className="text-base font-semibold text-foreground">
                 {tab.label}
               </p>
@@ -247,10 +247,9 @@ function PlaceholderAdminPanel({ tab }: { tab: AdminTab }) {
           </div>
           <Divider />
           <div className="grid gap-3 px-5 py-4">
-            <Tag color="processing">HeroUI tab panel</Tag>
-            <p className="text-sm leading-6 text-default-600">
-              这一区域保留了之前的管理分区，只是把手写 Tailwind chrome
-              换成了更稳定的 HeroUI 组件。
+            <Tag color="processing">Ant Design tab panel</Tag>
+            <p className="text-sm leading-6 text-muted">
+              这一区域保留了之前的管理分区，并使用更稳定的 Ant Design 组件呈现。
             </p>
           </div>
         </Card>
@@ -258,7 +257,7 @@ function PlaceholderAdminPanel({ tab }: { tab: AdminTab }) {
         <Card>
           <div className="px-5 pb-2 pt-5">
             <div>
-              <p className="text-sm font-medium text-default-500">操作入口</p>
+              <p className="text-sm font-medium text-muted">操作入口</p>
               <p className="text-base font-semibold text-foreground">
                 常用动作
               </p>
@@ -308,7 +307,7 @@ export function AdminTabs() {
 
   return (
     <div className="grid gap-6 lg:grid-cols-[220px_minmax(0,1fr)]">
-      <Card>
+      <Card className="liquid-glass rounded-2xl lg:sticky lg:top-22 lg:self-start">
         <div className="grid gap-2">
           {adminTabs.map((tab) => {
             const Icon = tab.Icon;
@@ -316,13 +315,13 @@ export function AdminTabs() {
             return (
               <Button
                 key={tab.key}
-                className="shadow-none"
+                className="justify-start shadow-none"
                 block
                 type={activeTab === tab.key ? "primary" : "default"}
                 onClick={() => setActiveTab(tab.key)}
               >
                 <span className="inline-flex items-center gap-2 whitespace-nowrap">
-                  <Icon className={`text-base ${tab.accent}`} />
+                  <Icon className={`text-base ${activeTab === tab.key ? "" : tab.accent}`} />
                   <span>{tab.label}</span>
                 </span>
               </Button>

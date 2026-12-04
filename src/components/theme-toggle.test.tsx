@@ -61,34 +61,59 @@ describe("ThemeToggle", () => {
     expect(html).toContain('data-icon="desktop"');
   });
 
-  it("cycles automatic to light to dark to automatic", () => {
-    return renderClient().then(({ button, root }) => {
-      act(() => {
-        button.dispatchEvent(new MouseEvent("click", { bubbles: true }));
-      });
-      expect(themeState.setTheme).toHaveBeenLastCalledWith("light");
+  it("opens a three-option dropdown and switches between auto, light, and dark", async () => {
+    const { button, root } = await renderClient();
 
-      act(() => {
-        root.render(<ThemeToggle />);
-      });
+    await act(async () => {
+      button.dispatchEvent(new MouseEvent("click", { bubbles: true }));
+      await new Promise((resolve) => window.setTimeout(resolve, 20));
+    });
 
-      act(() => {
-        button.dispatchEvent(new MouseEvent("click", { bubbles: true }));
-      });
-      expect(themeState.setTheme).toHaveBeenLastCalledWith("dark");
+    const findOption = (label: string) =>
+      Array.from(document.body.querySelectorAll(".ant-dropdown-menu-item")).find(
+        (el) => el.textContent?.includes(label),
+      ) as HTMLElement | undefined;
 
-      act(() => {
-        root.render(<ThemeToggle />);
-      });
+    const autoItem = findOption("自动");
+    const lightItem = findOption("日间");
+    const darkItem = findOption("黑夜");
 
-      act(() => {
-        button.dispatchEvent(new MouseEvent("click", { bubbles: true }));
-      });
-      expect(themeState.setTheme).toHaveBeenLastCalledWith("system");
+    expect(autoItem).toBeDefined();
+    expect(lightItem).toBeDefined();
+    expect(darkItem).toBeDefined();
 
-      act(() => {
-        root.unmount();
-      });
+    await act(async () => {
+      lightItem?.dispatchEvent(new MouseEvent("click", { bubbles: true }));
+      await new Promise((resolve) => window.setTimeout(resolve, 20));
+    });
+    expect(themeState.setTheme).toHaveBeenLastCalledWith("light");
+
+    await act(async () => {
+      root.render(<ThemeToggle />);
+      button.dispatchEvent(new MouseEvent("click", { bubbles: true }));
+      await new Promise((resolve) => window.setTimeout(resolve, 20));
+    });
+
+    await act(async () => {
+      findOption("黑夜")?.dispatchEvent(new MouseEvent("click", { bubbles: true }));
+      await new Promise((resolve) => window.setTimeout(resolve, 20));
+    });
+    expect(themeState.setTheme).toHaveBeenLastCalledWith("dark");
+
+    await act(async () => {
+      root.render(<ThemeToggle />);
+      button.dispatchEvent(new MouseEvent("click", { bubbles: true }));
+      await new Promise((resolve) => window.setTimeout(resolve, 20));
+    });
+
+    await act(async () => {
+      findOption("自动")?.dispatchEvent(new MouseEvent("click", { bubbles: true }));
+      await new Promise((resolve) => window.setTimeout(resolve, 20));
+    });
+    expect(themeState.setTheme).toHaveBeenLastCalledWith("system");
+
+    act(() => {
+      root.unmount();
     });
   });
 
@@ -96,7 +121,7 @@ describe("ThemeToggle", () => {
     themeState.theme = "dark";
 
     return renderClient().then(({ button, root }) => {
-      expect(button.getAttribute("aria-label")).toContain("当前深色");
+      expect(button.getAttribute("aria-label")).toContain("当前黑夜");
       expect(button.innerHTML).toContain('data-icon="moon"');
 
       act(() => {

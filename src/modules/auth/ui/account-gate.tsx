@@ -119,10 +119,10 @@ function AccountLoadingPage() {
             className="relative h-40 w-40 sm:h-48 sm:w-48"
             data-testid="account-loader-orbit"
           >
-            <div className="absolute inset-0 rounded-full border border-foreground/10 bg-surface/45 shadow-2xl backdrop-blur-xl" />
+            <div className="liquid-glass-elevated absolute inset-0 rounded-full" />
             <div className="mixtv-account-loader-orbit absolute inset-2 rounded-full border border-accent/30 border-t-accent shadow-[0_0_34px_color-mix(in_oklab,var(--accent)_34%,transparent)]" />
             <div className="mixtv-account-loader-counter absolute inset-6 rounded-full border border-foreground/15 border-b-foreground/70" />
-            <div className="absolute inset-10 rounded-full border border-accent/20 bg-background/70" />
+            <div className="liquid-glass-subtle absolute inset-10 rounded-full border-accent/25" />
             <div className="mixtv-account-loader-core absolute left-1/2 top-1/2 h-12 w-12 -translate-x-1/2 -translate-y-1/2 rounded-full bg-accent shadow-[0_0_42px_var(--accent)]" />
             <div className="absolute left-1/2 top-1/2 h-3 w-3 -translate-x-1/2 -translate-y-1/2 rounded-full bg-background" />
           </div>
