@@ -9,62 +9,23 @@ export interface MediaSearchCacheEntry {
   total_episodes: number;
 }
 
-export type MediaSearchCacheStore = DbPort<unknown, string>;
+export type MediaSearchCacheStore = DbPort;
+
+interface MediaSearchCacheRow {
+  resource_key: unknown;
+  resource_id: unknown;
+  name: unknown;
+  quality: unknown;
+  total_episodes: unknown;
+}
 
 const mediaSearchCacheTtlSeconds = 60 * 60;
 let mediaSearchCacheStore: MediaSearchCacheStore | null = null;
 
-const saveMediaSearchCacheScript = `
-redis.call("HSET", KEYS[1], ARGV[1], ARGV[2])
-redis.call("EXPIRE", KEYS[1], ARGV[3])
-return ARGV[2]
-`;
-
-const readMediaSearchCacheScript = `
-return redis.call("HGETALL", KEYS[1])
-`;
-
-const deleteMediaSearchCacheScript = `
-redis.call("HDEL", KEYS[1], ARGV[1])
-if redis.call("HLEN", KEYS[1]) == 0 then
-  redis.call("DEL", KEYS[1])
-end
-return 1
-`;
-
-function createMediaSearchCacheHashKey(index: string) {
-  return index.trim();
-}
-
 function createMediaSearchCacheStore(): MediaSearchCacheStore {
-  mediaSearchCacheStore ??= createDbAdapter<unknown>({ namespace: "" });
+  mediaSearchCacheStore ??= createDbAdapter();
 
   return mediaSearchCacheStore;
-}
-
-function toHashRecord(value: unknown): Record<string, string> {
-  if (value && typeof value === "object" && !Array.isArray(value)) {
-    return Object.fromEntries(
-      Object.entries(value).filter((entry): entry is [string, string] => typeof entry[1] === "string"),
-    );
-  }
-
-  if (!Array.isArray(value)) {
-    return {};
-  }
-
-  const record: Record<string, string> = {};
-
-  for (let index = 0; index < value.length; index += 2) {
-    const key = value[index];
-    const fieldValue = value[index + 1];
-
-    if (typeof key === "string" && typeof fieldValue === "string") {
-      record[key] = fieldValue;
-    }
-  }
-
-  return record;
 }
 
 export async function saveMediaSearchCacheEntries(
@@ -78,7 +39,7 @@ export async function saveMediaSearchCacheEntries(
     return;
   }
 
-  const cacheKey = createMediaSearchCacheHashKey(normalizedIndex);
+  const expiresAt = new Date(Date.now() + mediaSearchCacheTtlSeconds * 1000).toISOString();
 
   for (const entry of entries) {
     const resourceKey = entry.resourceKey.trim();
@@ -87,65 +48,67 @@ export async function saveMediaSearchCacheEntries(
       continue;
     }
 
-    await store.script(saveMediaSearchCacheScript, {
-      args: [resourceKey, JSON.stringify({
-        id: entry.id,
-        quality: entry.quality,
-        name: entry.name,
-        total_episodes: entry.total_episodes,
-      }), mediaSearchCacheTtlSeconds],
-      keys: [cacheKey],
-    });
+    await store.query(
+      `INSERT INTO media_search_cache (
+         search_index, resource_key, resource_id, name, quality, total_episodes, expires_at
+       )
+       VALUES ($1, $2, $3, $4, $5, $6, $7)
+       ON CONFLICT (search_index, resource_key) DO UPDATE SET
+         resource_id = EXCLUDED.resource_id,
+         name = EXCLUDED.name,
+         quality = EXCLUDED.quality,
+         total_episodes = EXCLUDED.total_episodes,
+         expires_at = EXCLUDED.expires_at`,
+      [
+        normalizedIndex,
+        resourceKey,
+        entry.id,
+        entry.name,
+        entry.quality,
+        entry.total_episodes,
+        expiresAt,
+      ],
+    );
   }
 }
 
 export async function readMediaSearchCacheEntries(
   index: string,
   { store = createMediaSearchCacheStore() }: { store?: MediaSearchCacheStore } = {},
-) {
+): Promise<MediaSearchCacheEntry[]> {
   const normalizedIndex = index.trim();
 
   if (!normalizedIndex) {
     return [];
   }
 
-  const record = toHashRecord(
-    await store.script(readMediaSearchCacheScript, {
-      keys: [createMediaSearchCacheHashKey(normalizedIndex)],
-      readOnly: true,
-    }),
+  const result = await store.query<MediaSearchCacheRow>(
+    `SELECT resource_key, resource_id, name, quality, total_episodes
+     FROM media_search_cache
+     WHERE search_index = $1 AND expires_at > NOW()`,
+    [normalizedIndex],
   );
 
-  return Object.entries(record)
-    .map(([resourceKey, value]) => {
-      try {
-        const parsed = JSON.parse(value) as unknown;
-
-        if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
-          return null;
-        }
-
-        const entry = parsed as Partial<MediaSearchCacheEntry>;
-
-        if (
-          typeof entry.id !== "string" ||
-          typeof entry.quality !== "string" ||
-          typeof entry.name !== "string" ||
-          (typeof entry.total_episodes !== "number" && entry.total_episodes !== undefined)
-        ) {
-          return null;
-        }
-
-        return {
-          id: entry.id,
-          name: entry.name,
-          quality: entry.quality,
-          resourceKey,
-          total_episodes: entry.total_episodes ?? 0,
-        };
-      } catch {
+  return result.rows
+    .map((row): MediaSearchCacheEntry | null => {
+      if (
+        typeof row.resource_key !== "string" ||
+        typeof row.resource_id !== "string" ||
+        typeof row.name !== "string" ||
+        typeof row.quality !== "string"
+      ) {
         return null;
       }
+
+      const totalEpisodes = Number(row.total_episodes);
+
+      return {
+        id: row.resource_id,
+        name: row.name,
+        quality: row.quality,
+        resourceKey: row.resource_key,
+        total_episodes: Number.isFinite(totalEpisodes) ? totalEpisodes : 0,
+      };
     })
     .filter((entry): entry is MediaSearchCacheEntry => entry !== null);
 }
@@ -162,8 +125,8 @@ export async function deleteMediaSearchCacheEntry(
     return;
   }
 
-  await store.script(deleteMediaSearchCacheScript, {
-    args: [normalizedResourceKey],
-    keys: [createMediaSearchCacheHashKey(normalizedIndex)],
-  });
+  await store.query(
+    "DELETE FROM media_search_cache WHERE search_index = $1 AND resource_key = $2",
+    [normalizedIndex, normalizedResourceKey],
+  );
 }

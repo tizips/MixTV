@@ -1,10 +1,12 @@
 import {
   asObject,
   createAdminModulesStore,
+  getAppConfig,
   now,
   readBoolean,
   readNumber,
   readString,
+  saveAppConfig,
   type AdminModulesStore,
 } from "./admin-modules-store";
 
@@ -21,15 +23,6 @@ export interface DanmakuConfig {
 
 const key = "danmaku";
 
-const readDanmakuConfigScript = `
-return redis.call("HGETALL", KEYS[1])
-`;
-
-const saveDanmakuConfigScript = `
-redis.call("HSET", KEYS[1], "enabled", ARGV[1], "apiUrl", ARGV[2], "apiToken", ARGV[3], "requestTimeoutSeconds", ARGV[4], "loadMode", ARGV[5], "updatedAt", ARGV[6])
-return 1
-`;
-
 export const defaultDanmakuConfig: DanmakuConfig = {
   enabled: true,
   apiUrl: "https://smonedanmu.vercel.app",
@@ -39,60 +32,23 @@ export const defaultDanmakuConfig: DanmakuConfig = {
   updatedAt: null,
 };
 
-function toHashRecord(value: unknown): Record<string, string> {
-  if (value && typeof value === "object" && !Array.isArray(value)) {
-    return Object.fromEntries(
-      Object.entries(value)
-        .filter((entry): entry is [string, string] => typeof entry[1] === "string"),
-    );
-  }
+export async function getDanmakuConfig(store: AdminModulesStore = createAdminModulesStore()): Promise<DanmakuConfig> {
+  const stored = await getAppConfig<Partial<DanmakuConfig>>(key, store);
 
-  if (!Array.isArray(value)) {
-    return {};
-  }
-
-  const record: Record<string, string> = {};
-
-  for (let index = 0; index < value.length; index += 2) {
-    const key = value[index];
-    const fieldValue = value[index + 1];
-
-    if (typeof key === "string" && typeof fieldValue === "string") {
-      record[key] = fieldValue;
-    }
-  }
-
-  return record;
-}
-
-function readDanmakuHashConfig(raw: unknown): Partial<DanmakuConfig> | null {
-  const record = toHashRecord(raw);
-
-  if (Object.keys(record).length === 0) {
-    return null;
+  if (!stored) {
+    return { ...defaultDanmakuConfig };
   }
 
   return {
-    ...(record.enabled === "true" ? { enabled: true } : record.enabled === "false" ? { enabled: false } : {}),
-    ...(typeof record.apiUrl === "string" ? { apiUrl: record.apiUrl } : {}),
-    ...(typeof record.apiToken === "string" ? { apiToken: record.apiToken } : {}),
-    ...(typeof record.requestTimeoutSeconds === "string"
-      ? { requestTimeoutSeconds: readNumber({ requestTimeoutSeconds: record.requestTimeoutSeconds }, "requestTimeoutSeconds", 10, 1, 120) }
-      : {}),
-    ...(record.loadMode === "segment" ? { loadMode: "segment" } : record.loadMode === "full" ? { loadMode: "full" } : {}),
-    ...(typeof record.updatedAt === "string" ? { updatedAt: record.updatedAt } : {}),
-  };
-}
-
-export async function getDanmakuConfig(store: AdminModulesStore = createAdminModulesStore()) {
-  const rawHashConfig = await store.script<Record<string, string> | string[]>(readDanmakuConfigScript, {
-    keys: [key],
-    readOnly: true,
-  });
-
-  return {
-    ...defaultDanmakuConfig,
-    ...readDanmakuHashConfig(rawHashConfig),
+    enabled: typeof stored.enabled === "boolean" ? stored.enabled : defaultDanmakuConfig.enabled,
+    apiUrl: typeof stored.apiUrl === "string" ? stored.apiUrl : defaultDanmakuConfig.apiUrl,
+    apiToken: typeof stored.apiToken === "string" ? stored.apiToken : defaultDanmakuConfig.apiToken,
+    requestTimeoutSeconds:
+      typeof stored.requestTimeoutSeconds === "number" || typeof stored.requestTimeoutSeconds === "string"
+        ? readNumber({ requestTimeoutSeconds: stored.requestTimeoutSeconds }, "requestTimeoutSeconds", 10, 1, 120)
+        : defaultDanmakuConfig.requestTimeoutSeconds,
+    loadMode: stored.loadMode === "segment" ? "segment" : "full",
+    updatedAt: typeof stored.updatedAt === "string" ? stored.updatedAt : null,
   };
 }
 
@@ -107,17 +63,7 @@ export async function saveDanmakuConfig(input: unknown, store: AdminModulesStore
     updatedAt: now(),
   };
 
-  await store.script(saveDanmakuConfigScript, {
-    args: [
-      String(saved.enabled),
-      saved.apiUrl,
-      saved.apiToken,
-      String(saved.requestTimeoutSeconds),
-      saved.loadMode,
-      saved.updatedAt,
-    ],
-    keys: [key],
-  });
+  await saveAppConfig(key, saved, saved.updatedAt, store);
 
   return saved;
 }

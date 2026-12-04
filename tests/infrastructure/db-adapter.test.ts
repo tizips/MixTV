@@ -1,117 +1,106 @@
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import { createDbAdapter } from "@/infrastructure/db/db-adapter";
 import {
-  createDbAdapter,
-  resolveStorageType,
-} from "@/infrastructure/db/db-adapter";
-import { createRedisDbAdapter } from "@/infrastructure/db/redis-db-adapter";
-import { createUpstashDbAdapter } from "@/infrastructure/db/upstash-db-adapter";
+  createPostgresDbAdapter,
+  resetPostgresDbForTest,
+  type PgPoolClientLike,
+  type PgPoolLike,
+} from "@/infrastructure/db/pg-db-adapter";
+import { POSTGRES_SCHEMA_SQL } from "@/infrastructure/db/pg-schema";
 
-vi.mock("@/infrastructure/db/redis-db-adapter", () => ({
-  createRedisDbAdapter: vi.fn(() => ({
-    del: vi.fn(),
-    get: vi.fn(),
-    script: vi.fn(),
-    set: vi.fn(),
-  })),
-}));
+function createFakePool() {
+  const client: PgPoolClientLike = {
+    query: vi.fn(async () => ({ rows: [{ ok: true }], rowCount: 1 })) as unknown as PgPoolClientLike["query"],
+    release: vi.fn(),
+  };
 
-vi.mock("@/infrastructure/db/upstash-db-adapter", () => ({
-  createUpstashDbAdapter: vi.fn(() => ({
-    del: vi.fn(),
-    get: vi.fn(),
-    script: vi.fn(),
-    set: vi.fn(),
-  })),
-}));
+  const pool: PgPoolLike = {
+    query: vi.fn(async () => ({ rows: [{ id: "row-1" }], rowCount: 1 })) as unknown as PgPoolLike["query"],
+    connect: vi.fn(async () => client),
+    end: vi.fn(async () => undefined),
+  };
 
-describe("db adapter factory", () => {
-  beforeEach(() => {
-    vi.clearAllMocks();
+  return { client, pool };
+}
+
+describe("PostgreSQL db adapter", () => {
+  afterEach(async () => {
+    await resetPostgresDbForTest();
   });
 
-  it("normalizes explicit upstash STORAGE_TYPE", () => {
-    expect(resolveStorageType({ STORAGE_TYPE: " Upstash " })).toBe("upstash");
+  it("requires DATABASE_URL to start with postgres:// or postgresql://", () => {
+    expect(() =>
+      createPostgresDbAdapter({
+        env: {},
+      }),
+    ).toThrow("DATABASE_URL is required for PostgreSQL storage.");
+
+    expect(() =>
+      createPostgresDbAdapter({
+        env: { DATABASE_URL: "mysql://user:pass@localhost:3306/mixtv" },
+      }),
+    ).toThrow("DATABASE_URL must start with postgres:// or postgresql://.");
   });
 
-  it("rejects unsupported STORAGE_TYPE values", () => {
-    expect(() => resolveStorageType({ STORAGE_TYPE: "memory" })).toThrow(
-      'Unsupported STORAGE_TYPE "memory". Supported values: redis, upstash',
+  it("initializes schema automatically once per pool before executing queries", async () => {
+    const { pool } = createFakePool();
+    const db = createDbAdapter({ pool });
+
+    await db.query("SELECT 1");
+    await db.query("SELECT 2");
+
+    expect(pool.query).toHaveBeenCalledTimes(3);
+    expect(pool.query).toHaveBeenNthCalledWith(1, POSTGRES_SCHEMA_SQL);
+    expect(pool.query).toHaveBeenNthCalledWith(2, "SELECT 1", undefined);
+    expect(pool.query).toHaveBeenNthCalledWith(3, "SELECT 2", undefined);
+  });
+
+  it("retries schema initialization if initial schema query fails", async () => {
+    const { pool } = createFakePool();
+    vi.mocked(pool.query)
+      .mockRejectedValueOnce(new Error("connection refused"))
+      .mockResolvedValueOnce({ rows: [], rowCount: 0 })
+      .mockResolvedValueOnce({ rows: [{ ok: 1 }], rowCount: 1 });
+
+    const db = createPostgresDbAdapter({ pool });
+
+    await expect(db.query("SELECT 1")).rejects.toThrow("connection refused");
+    await expect(db.query("SELECT 1")).resolves.toEqual({ rows: [{ ok: 1 }], rowCount: 1 });
+    expect(pool.query).toHaveBeenCalledTimes(3);
+  });
+
+  it("commits transactions and releases client", async () => {
+    const { client, pool } = createFakePool();
+    const db = createPostgresDbAdapter({ pool, skipAutoInit: true });
+
+    const result = await db.transaction(async (tx) => {
+      await tx.query("INSERT INTO app_configs (key, value) VALUES ($1, $2)", ["k", "{}"]);
+      return "done";
+    });
+
+    expect(result).toBe("done");
+    expect(client.query).toHaveBeenNthCalledWith(1, "BEGIN");
+    expect(client.query).toHaveBeenNthCalledWith(
+      2,
+      "INSERT INTO app_configs (key, value) VALUES ($1, $2)",
+      ["k", "{}"],
     );
+    expect(client.query).toHaveBeenNthCalledWith(3, "COMMIT");
+    expect(client.release).toHaveBeenCalledTimes(1);
   });
 
-  it("normalizes explicit redis STORAGE_TYPE", () => {
-    expect(resolveStorageType({ STORAGE_TYPE: " Redis " })).toBe("redis");
+  it("rolls back transactions on error and releases client", async () => {
+    const { client, pool } = createFakePool();
+    const db = createPostgresDbAdapter({ pool, skipAutoInit: true });
+
+    await expect(
+      db.transaction(async () => {
+        throw new Error("boom");
+      }),
+    ).rejects.toThrow("boom");
+
+    expect(client.query).toHaveBeenNthCalledWith(1, "BEGIN");
+    expect(client.query).toHaveBeenNthCalledWith(2, "ROLLBACK");
+    expect(client.release).toHaveBeenCalledTimes(1);
   });
-
-  it("creates the upstash db adapter with env defaults", () => {
-    const adapter = createDbAdapter<{ id: string; title: string }>({
-      env: {
-        STORAGE_TYPE: "upstash",
-        UPSTASH_REDIS_REST_TOKEN: "test-token",
-        UPSTASH_REDIS_REST_URL: "https://redis.example.test",
-      },
-      namespace: "movies",
-    });
-
-    expect(adapter).toBeDefined();
-    expect(createUpstashDbAdapter).toHaveBeenCalledWith({
-      client: undefined,
-      env: {
-        STORAGE_TYPE: "upstash",
-        UPSTASH_REDIS_REST_TOKEN: "test-token",
-        UPSTASH_REDIS_REST_URL: "https://redis.example.test",
-      },
-      namespace: "movies",
-      token: undefined,
-      url: "https://redis.example.test",
-    });
-  });
-
-  it("creates the redis db adapter lazily with env defaults", async () => {
-    const adapter = createDbAdapter<{ id: string; title: string }>({
-      env: {
-        REDIS_URL: "redis://127.0.0.1:6379",
-        STORAGE_TYPE: "redis",
-      },
-      namespace: "movies",
-    });
-
-    expect(adapter).toBeDefined();
-    expect(createRedisDbAdapter).not.toHaveBeenCalled();
-
-    await adapter.get("movie-1");
-
-    expect(createRedisDbAdapter).toHaveBeenCalledWith({
-      client: undefined,
-      env: {
-        REDIS_URL: "redis://127.0.0.1:6379",
-        STORAGE_TYPE: "redis",
-      },
-      namespace: "movies",
-      url: "redis://127.0.0.1:6379",
-    });
-  });
-
-  it("lets an explicit url override env.REDIS_URL", () => {
-    createDbAdapter<{ id: string }>({
-      env: {
-        REDIS_URL: "https://env.test",
-        STORAGE_TYPE: "upstash",
-      },
-      namespace: "movies",
-      url: "https://override.test",
-    });
-
-    expect(createUpstashDbAdapter).toHaveBeenCalledWith({
-      client: undefined,
-      env: {
-        REDIS_URL: "https://env.test",
-        STORAGE_TYPE: "upstash",
-      },
-      namespace: "movies",
-      token: undefined,
-      url: "https://override.test",
-    });
-  });
-
 });

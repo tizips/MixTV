@@ -1,15 +1,15 @@
 import { describe, expect, it, vi } from "vitest";
-import { createFavorite, type FavoriteServiceOptions, type FavoriteStore } from "./favorite-service";
-import type { VideoSourceStore } from "@/modules/admin/server/video-source-service";
+import { createFavorite, type FavoriteServiceOptions } from "./favorite-service";
+import { createFakePgDb } from "../../../../tests/helpers/fake-pg-db";
 
 describe("favorite service", () => {
   it("stores the computed media search index with the favorite record", async () => {
-    const store = { script: vi.fn(async () => undefined) } satisfies Pick<FavoriteStore, "script">;
-    const videoSourceStore = {
-      script: vi.fn(async () => ({
-        alpha: JSON.stringify({
+    const store = createFakePgDb();
+    const videoSourceStore = createFakePgDb({
+      video_sources: [
+        {
           adult: false,
-          apiUrl: "https://source.test/api",
+          api_url: "https://source.test/api",
           key: "alpha",
           name: "Alpha",
           no: 1,
@@ -17,9 +17,10 @@ describe("favorite service", () => {
           type: "normal",
           validity: "valid",
           weight: 50,
-        }),
-      })),
-    } satisfies Pick<VideoSourceStore, "script">;
+          updated_at: null,
+        },
+      ],
+    });
 
     const detailFetcher: NonNullable<FavoriteServiceOptions["detailFetcher"]> = vi.fn(async () => ({
       className: "电视剧",
@@ -50,17 +51,11 @@ describe("favorite service", () => {
       index: "2024:tv:庆余年第二季",
       source: "alpha",
     });
-
-    expect(store.script).toHaveBeenCalledTimes(1);
-    expect(store.script).toHaveBeenCalledWith(
-      expect.any(String),
-      expect.objectContaining({
-        args: [
-          "alpha:movie-1",
-          expect.stringContaining('"index":"2024:tv:庆余年第二季"'),
-        ],
-        keys: ["user-1:fav"],
-      }),
-    );
+    expect(store.state.favorites[0]).toMatchObject({
+      user_id: "user-1",
+      source: "alpha",
+      resource_id: "movie-1",
+      search_index: "2024:tv:庆余年第二季",
+    });
   });
 });

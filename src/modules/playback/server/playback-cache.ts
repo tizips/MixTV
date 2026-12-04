@@ -2,7 +2,7 @@ import { createDbAdapter } from "@/infrastructure/db/db-adapter";
 import type { DbPort } from "@/shared/db/db-port";
 import type { VideoSourceResource } from "@/integrations/video-sources";
 
-export type PlaybackCacheStore = DbPort<unknown, string>;
+export type PlaybackCacheStore = DbPort;
 
 const playbackCacheTtlSeconds = 60 * 60;
 const playbackSourcesCacheTtlSeconds = 60 * 60;
@@ -36,27 +36,6 @@ type PlaybackSourcesCachePayload = PlaybackSourceCacheItem & {
   order: number;
   quality: string | undefined;
 };
-
-const readPlaybackCacheScript = `
-return redis.call("GET", KEYS[1])
-`;
-
-const savePlaybackCacheScript = `
-redis.call("SET", KEYS[1], ARGV[1], "EX", ARGV[2])
-return 1
-`;
-
-const readPlaybackSourcesCacheScript = `
-return redis.call("HGETALL", KEYS[1])
-`;
-
-const savePlaybackSourcesCacheScript = `
-for index = 1, #ARGV - 1, 2 do
-  redis.call("HSET", KEYS[1], ARGV[index], ARGV[index + 1])
-end
-redis.call("EXPIRE", KEYS[1], ARGV[#ARGV])
-return 1
-`;
 
 function isStringArray(value: unknown): value is string[] {
   return Array.isArray(value) && value.every((item) => typeof item === "string");
@@ -121,48 +100,27 @@ function convertDetailCachePayloadToResource(payload: PlaybackDetailCachePayload
   };
 }
 
-function parseCachedResource(value: unknown): VideoSourceResource | null {
+function parseJsonValue(value: unknown): unknown {
   if (typeof value !== "string") {
-    return null;
+    return value;
   }
 
   try {
-    const parsed = JSON.parse(value) as unknown;
-
-    if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
-      return null;
-    }
-
-    const payload = parseDetailCachePayload(parsed as Record<string, unknown>);
-    return payload ? convertDetailCachePayloadToResource(payload) : null;
+    return JSON.parse(value) as unknown;
   } catch {
     return null;
   }
 }
 
-function toHashRecord(value: unknown): Record<string, string> {
-  if (value && typeof value === "object" && !Array.isArray(value)) {
-    return Object.fromEntries(
-      Object.entries(value).filter((entry): entry is [string, string] => typeof entry[1] === "string"),
-    );
+function parseCachedResource(value: unknown): VideoSourceResource | null {
+  const parsed = parseJsonValue(value);
+
+  if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
+    return null;
   }
 
-  if (!Array.isArray(value)) {
-    return {};
-  }
-
-  const record: Record<string, string> = {};
-
-  for (let index = 0; index < value.length; index += 2) {
-    const key = value[index];
-    const fieldValue = value[index + 1];
-
-    if (typeof key === "string" && typeof fieldValue === "string") {
-      record[key] = fieldValue;
-    }
-  }
-
-  return record;
+  const payload = parseDetailCachePayload(parsed as Record<string, unknown>);
+  return payload ? convertDetailCachePayloadToResource(payload) : null;
 }
 
 function isPlaybackSourcesCachePayload(value: unknown): value is PlaybackSourcesCachePayload {
@@ -183,16 +141,8 @@ function isPlaybackSourcesCachePayload(value: unknown): value is PlaybackSources
 }
 
 function parsePlaybackSourcesCachePayload(value: unknown): PlaybackSourcesCachePayload | null {
-  if (typeof value !== "string") {
-    return null;
-  }
-
-  try {
-    const parsed = JSON.parse(value) as unknown;
-    return isPlaybackSourcesCachePayload(parsed) ? parsed : null;
-  } catch {
-    return null;
-  }
+  const parsed = parseJsonValue(value);
+  return isPlaybackSourcesCachePayload(parsed) ? parsed : null;
 }
 
 function createPlaybackCachePayload(resource: VideoSourceResource): PlaybackDetailCachePayload {
@@ -212,8 +162,23 @@ function createPlaybackCachePayload(resource: VideoSourceResource): PlaybackDeta
   };
 }
 
+function parsePlaybackCacheKey(cacheKey: string): { sourceKey: string; resourceId: string } {
+  const prefix = "cache:video:";
+  const body = cacheKey.startsWith(prefix) ? cacheKey.slice(prefix.length) : cacheKey;
+  const separatorIndex = body.indexOf(":");
+
+  if (separatorIndex <= 0) {
+    return { sourceKey: body, resourceId: "" };
+  }
+
+  return {
+    sourceKey: body.slice(0, separatorIndex),
+    resourceId: body.slice(separatorIndex + 1),
+  };
+}
+
 export function createPlaybackCacheStore(): PlaybackCacheStore {
-  return createDbAdapter<unknown>({ namespace: "" });
+  return createDbAdapter();
 }
 
 export function createPlaybackCacheKey(sourceKey: string, id: string) {
@@ -226,14 +191,30 @@ export function createPlaybackSourcesCacheKey(index: string) {
 
 export async function readPlaybackCacheEntry(cacheStore: PlaybackCacheStore, cacheKey: string) {
   try {
-    return parseCachedResource(
-      await cacheStore.script(readPlaybackCacheScript, {
-        keys: [cacheKey],
-        readOnly: true,
-      }),
+    const { sourceKey, resourceId } = parsePlaybackCacheKey(cacheKey);
+    const result = await cacheStore.query<{ payload: unknown }>(
+      `SELECT payload
+       FROM playback_detail_cache
+       WHERE source_key = $1 AND resource_id = $2 AND expires_at > NOW()
+       LIMIT 1`,
+      [sourceKey, resourceId],
     );
+    const row = result.rows[0];
+    return row ? parseCachedResource(row.payload) : null;
   } catch {
     return null;
+  }
+}
+
+export async function deletePlaybackCacheEntry(cacheStore: PlaybackCacheStore, cacheKey: string) {
+  try {
+    const { sourceKey, resourceId } = parsePlaybackCacheKey(cacheKey);
+    await cacheStore.query(
+      "DELETE FROM playback_detail_cache WHERE source_key = $1 AND resource_id = $2",
+      [sourceKey, resourceId],
+    );
+  } catch {
+    // Ignore cache delete failures.
   }
 }
 
@@ -243,10 +224,17 @@ export async function savePlaybackCacheEntry(
   resource: VideoSourceResource,
 ) {
   try {
-    await cacheStore.script(savePlaybackCacheScript, {
-      args: [JSON.stringify(createPlaybackCachePayload(resource)), playbackCacheTtlSeconds],
-      keys: [cacheKey],
-    });
+    const { sourceKey, resourceId } = parsePlaybackCacheKey(cacheKey);
+    const expiresAt = new Date(Date.now() + playbackCacheTtlSeconds * 1000).toISOString();
+
+    await cacheStore.query(
+      `INSERT INTO playback_detail_cache (source_key, resource_id, payload, expires_at)
+       VALUES ($1, $2, $3::jsonb, $4)
+       ON CONFLICT (source_key, resource_id) DO UPDATE SET
+         payload = EXCLUDED.payload,
+         expires_at = EXCLUDED.expires_at`,
+      [sourceKey, resourceId, JSON.stringify(createPlaybackCachePayload(resource)), expiresAt],
+    );
   } catch {
     // Playback should still work when cache storage is temporarily unavailable.
   }
@@ -275,21 +263,26 @@ function isPlaybackSourcesCacheItem(value: unknown): value is PlaybackSourceCach
 
 export async function readPlaybackSourcesCacheEntry(cacheStore: PlaybackCacheStore, cacheKey: string) {
   try {
-    const record = toHashRecord(await cacheStore.script(readPlaybackSourcesCacheScript, {
-      keys: [cacheKey],
-      readOnly: true,
-    }));
+    const result = await cacheStore.query<{ source_key: unknown; payload: unknown; sort_order: unknown }>(
+      `SELECT source_key, payload, sort_order
+       FROM playback_sources_cache
+       WHERE cache_key = $1 AND expires_at > NOW()
+       ORDER BY sort_order ASC`,
+      [cacheKey],
+    );
 
-    const entries = Object.entries(record)
-      .map(([field, value]) => {
-        const payload = parsePlaybackSourcesCachePayload(value);
+    const entries = result.rows
+      .map((row) => {
+        const payload = parsePlaybackSourcesCachePayload(row.payload);
+        const field = typeof row.source_key === "string" ? row.source_key : payload?.key ?? "";
 
-        if (!payload) {
+        if (!payload || !field) {
           return null;
         }
 
         return {
           ...payload,
+          order: typeof row.sort_order === "number" ? row.sort_order : payload.order,
           quality: payload.quality || undefined,
           key: field,
         };
@@ -326,29 +319,37 @@ export async function savePlaybackSourcesCacheEntry(
   }
 
   try {
-    const args: Array<string | number> = [];
+    const expiresAt = new Date(Date.now() + playbackSourcesCacheTtlSeconds * 1000).toISOString();
 
-    payload.forEach((item, order) => {
-      args.push(
-        item.key,
-        JSON.stringify({
-          id: item.id,
-          key: item.key,
-          name: item.name,
-          order,
-          probe_url: item.probe_url,
-          quality: item.quality ?? "",
-          source_name: item.source_name,
-          total_episodes: item.total_episodes,
-        }),
-      );
-    });
+    await cacheStore.transaction(async (client) => {
+      await client.query("DELETE FROM playback_sources_cache WHERE cache_key = $1", [cacheKey]);
 
-    args.push(playbackSourcesCacheTtlSeconds);
-
-    await cacheStore.script(savePlaybackSourcesCacheScript, {
-      args,
-      keys: [cacheKey],
+      for (const [order, item] of payload.entries()) {
+        await client.query(
+          `INSERT INTO playback_sources_cache (cache_key, source_key, payload, sort_order, expires_at)
+           VALUES ($1, $2, $3::jsonb, $4, $5)
+           ON CONFLICT (cache_key, source_key) DO UPDATE SET
+             payload = EXCLUDED.payload,
+             sort_order = EXCLUDED.sort_order,
+             expires_at = EXCLUDED.expires_at`,
+          [
+            cacheKey,
+            item.key,
+            JSON.stringify({
+              id: item.id,
+              key: item.key,
+              name: item.name,
+              order,
+              probe_url: item.probe_url,
+              quality: item.quality ?? "",
+              source_name: item.source_name,
+              total_episodes: item.total_episodes,
+            }),
+            order,
+            expiresAt,
+          ],
+        );
+      }
     });
   } catch {
     // Playback source lookup should still work when cache storage is temporarily unavailable.

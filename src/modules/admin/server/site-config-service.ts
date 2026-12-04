@@ -1,6 +1,7 @@
 import { createDbAdapter } from "@/infrastructure/db/db-adapter";
 import type { DbPort } from "@/shared/db/db-port";
 import { env } from "@/shared/env";
+import { getAppConfig, saveAppConfig } from "./admin-modules-store";
 
 export type SiteConfigProxyMode =
   | "direct"
@@ -40,7 +41,7 @@ export type SiteConfigSwitchKey = Extract<
   "enableKeywordFilter" | "showAdultContent" | "enableStreamingSearch"
 >;
 
-export type SiteConfigStore = DbPort<SiteConfig, string>;
+export type SiteConfigStore = DbPort;
 
 export class SiteConfigValidationError extends Error {
   constructor(message: string) {
@@ -49,15 +50,7 @@ export class SiteConfigValidationError extends Error {
   }
 }
 
-const siteConfigNamespace = "admin";
 const siteConfigKey = "site";
-const readSiteConfigScript = `
-return redis.call("HGETALL", KEYS[1])
-`;
-const saveSiteConfigScript = `
-redis.call("HSET", KEYS[1], "siteName", ARGV[1], "siteAnnouncement", ARGV[2], "doubanDataProxyMode", ARGV[3], "doubanDataProxyUrl", ARGV[4], "doubanImageProxyMode", ARGV[5], "doubanImageProxyUrl", ARGV[6], "doubanAuth", ARGV[7], "enableKeywordFilter", ARGV[8], "showAdultContent", ARGV[9], "enableStreamingSearch", ARGV[10], "updatedAt", ARGV[11])
-return 1
-`;
 const proxyModes = new Set<SiteConfigProxyMode>([
   "direct",
   "zwei",
@@ -87,9 +80,7 @@ export const defaultSiteConfig: SiteConfig = {
 };
 
 export function createSiteConfigStore(): SiteConfigStore {
-  return createDbAdapter<SiteConfig>({
-    namespace: siteConfigNamespace,
-  });
+  return createDbAdapter();
 }
 
 function isProxyMode(value: unknown): value is SiteConfigProxyMode {
@@ -129,101 +120,56 @@ function readProxyMode(payload: Record<string, unknown>, key: "doubanDataProxyMo
 }
 
 function normalizeConfig(config: Partial<SiteConfig> | null): SiteConfig {
-  return {
-    ...defaultSiteConfig,
-    ...config,
-    updatedAt: config?.updatedAt ?? null,
-  };
-}
-
-function toHashRecord(value: unknown): Record<string, string> {
-  if (value && typeof value === "object" && !Array.isArray(value)) {
-    return Object.fromEntries(
-      Object.entries(value)
-        .filter((entry): entry is [string, string] => typeof entry[1] === "string"),
-    );
-  }
-
-  if (!Array.isArray(value)) {
-    return {};
-  }
-
-  const record: Record<string, string> = {};
-
-  for (let index = 0; index < value.length; index += 2) {
-    const key = value[index];
-    const fieldValue = value[index + 1];
-
-    if (typeof key === "string" && typeof fieldValue === "string") {
-      record[key] = fieldValue;
-    }
-  }
-
-  return record;
-}
-
-function readHashSiteConfig(raw: unknown): Partial<SiteConfig> | null {
-  const record = toHashRecord(raw);
-
-  if (Object.keys(record).length === 0) {
-    return null;
+  if (!config) {
+    return { ...defaultSiteConfig };
   }
 
   return {
-    ...(typeof record.siteName === "string" ? { siteName: record.siteName } : {}),
-    ...(typeof record.siteAnnouncement === "string" ? { siteAnnouncement: record.siteAnnouncement } : {}),
-    ...(isProxyMode(record.doubanDataProxyMode) ? { doubanDataProxyMode: record.doubanDataProxyMode } : {}),
-    ...(typeof record.doubanDataProxyUrl === "string" ? { doubanDataProxyUrl: record.doubanDataProxyUrl } : {}),
-    ...(isProxyMode(record.doubanImageProxyMode) ? { doubanImageProxyMode: record.doubanImageProxyMode } : {}),
-    ...(typeof record.doubanImageProxyUrl === "string" ? { doubanImageProxyUrl: record.doubanImageProxyUrl } : {}),
-    ...(typeof record.doubanAuth === "string" ? { doubanAuth: record.doubanAuth } : {}),
-    ...(record.enableKeywordFilter === "true"
-      ? { enableKeywordFilter: true }
-      : record.enableKeywordFilter === "false"
-        ? { enableKeywordFilter: false }
-        : {}),
-    ...(record.showAdultContent === "true"
-      ? { showAdultContent: true }
-      : record.showAdultContent === "false"
-        ? { showAdultContent: false }
-        : {}),
-    ...(record.enableStreamingSearch === "true"
-      ? { enableStreamingSearch: true }
-      : record.enableStreamingSearch === "false"
-        ? { enableStreamingSearch: false }
-        : {}),
-    ...(typeof record.updatedAt === "string" ? { updatedAt: record.updatedAt } : {}),
+    siteName: typeof config.siteName === "string" ? config.siteName : defaultSiteConfig.siteName,
+    siteAnnouncement:
+      typeof config.siteAnnouncement === "string"
+        ? config.siteAnnouncement
+        : defaultSiteConfig.siteAnnouncement,
+    doubanDataProxyMode: isProxyMode(config.doubanDataProxyMode)
+      ? config.doubanDataProxyMode
+      : defaultSiteConfig.doubanDataProxyMode,
+    doubanDataProxyUrl:
+      typeof config.doubanDataProxyUrl === "string"
+        ? config.doubanDataProxyUrl
+        : defaultSiteConfig.doubanDataProxyUrl,
+    doubanImageProxyMode: isProxyMode(config.doubanImageProxyMode)
+      ? config.doubanImageProxyMode
+      : defaultSiteConfig.doubanImageProxyMode,
+    doubanImageProxyUrl:
+      typeof config.doubanImageProxyUrl === "string"
+        ? config.doubanImageProxyUrl
+        : defaultSiteConfig.doubanImageProxyUrl,
+    doubanAuth: typeof config.doubanAuth === "string" ? config.doubanAuth : defaultSiteConfig.doubanAuth,
+    enableKeywordFilter:
+      typeof config.enableKeywordFilter === "boolean"
+        ? config.enableKeywordFilter
+        : defaultSiteConfig.enableKeywordFilter,
+    showAdultContent:
+      typeof config.showAdultContent === "boolean"
+        ? config.showAdultContent
+        : defaultSiteConfig.showAdultContent,
+    enableStreamingSearch:
+      typeof config.enableStreamingSearch === "boolean"
+        ? config.enableStreamingSearch
+        : defaultSiteConfig.enableStreamingSearch,
+    updatedAt: typeof config.updatedAt === "string" ? config.updatedAt : null,
   };
 }
 
 export async function getSiteConfig(
   store: SiteConfigStore = createSiteConfigStore(),
 ): Promise<SiteConfig> {
-  const hashConfig = readHashSiteConfig(await store.script<Record<string, string> | string[]>(readSiteConfigScript, {
-    keys: [siteConfigKey],
-    readOnly: true,
-  }));
-
-  return normalizeConfig(hashConfig);
+  const stored = await getAppConfig<Partial<SiteConfig>>(siteConfigKey, store);
+  return normalizeConfig(stored);
 }
 
 async function persistSiteConfig(store: SiteConfigStore, config: SiteConfig) {
-  await store.script(saveSiteConfigScript, {
-    args: [
-      config.siteName,
-      config.siteAnnouncement,
-      config.doubanDataProxyMode,
-      config.doubanDataProxyUrl,
-      config.doubanImageProxyMode,
-      config.doubanImageProxyUrl,
-      config.doubanAuth,
-      String(config.enableKeywordFilter),
-      String(config.showAdultContent),
-      String(config.enableStreamingSearch),
-      config.updatedAt,
-    ],
-    keys: [siteConfigKey],
-  });
+  await saveAppConfig(siteConfigKey, config, config.updatedAt, store);
 }
 
 export async function saveSiteConfigLeft(

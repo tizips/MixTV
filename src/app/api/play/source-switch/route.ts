@@ -24,11 +24,7 @@ function readRequestPath(request: Request) {
 
 function readStorageDiagnostics() {
   return {
-    hasRedisUrl: Boolean(process.env.REDIS_URL?.trim()),
-    hasStorageType: Boolean(process.env.STORAGE_TYPE?.trim()),
-    hasUpstashToken: Boolean(process.env.UPSTASH_REDIS_REST_TOKEN?.trim()),
-    hasUpstashUrl: Boolean(process.env.UPSTASH_REDIS_REST_URL?.trim()),
-    storageType: process.env.STORAGE_TYPE?.trim() || "",
+    hasDatabaseUrl: Boolean(process.env.DATABASE_URL?.trim()),
   };
 }
 
@@ -245,7 +241,7 @@ export async function POST(request: Request) {
 
   try {
     logSourceSwitchCheckpoint(request, "before-create-progress-store", startedAt);
-    const progressStore = process.env.STORAGE_TYPE
+    const progressStore = process.env.DATABASE_URL
       ? createPlaybackProgressStore()
       : undefined;
     logSourceSwitchCheckpoint(request, "after-create-progress-store", startedAt, {

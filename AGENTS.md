@@ -36,12 +36,11 @@
 
 ## Storage / DB Rules
 
-- Use `src/infrastructure/db/db-adapter.ts` and the shared `DbPort` as the storage boundary for Redis/Upstash-backed module persistence.
-- Do not add specialized storage methods to the DB port or concrete DB adapters for feature-specific Redis commands.
-- Direct DB operations are limited to the existing basic `get`, `set`, and `del` methods.
-- Any storage behavior beyond basic `get`/`set`/`del` must use `DbPort.script`, with Lua scripts kept close to the module/service boundary that owns the behavior.
-- For Redis data structures such as lists, sets, sorted sets, counters, deduplication, trimming, batch mutation, or read-modify-write flows, call the relevant Redis commands from a script instead of expanding the DB adapter API.
-- Example pattern: search history uses a Redis list through `DbPort.script` with `LRANGE`, `LREM`, `LPUSH`, `LTRIM`, and `DEL`; it must not introduce a `db.list` adapter API.
+- Use `src/infrastructure/db/db-adapter.ts` (`src/infrastructure/db/pg-db-adapter.ts`) and the shared `DbPort` (`query` and `transaction`) as the storage boundary for PostgreSQL-backed module persistence.
+- Configure the database connection via `DATABASE_URL` (`postgres://` or `postgresql://`). Tables and indexes defined in `src/infrastructure/db/pg-schema.ts` are initialized automatically with `CREATE TABLE IF NOT EXISTS` on the first query per pool.
+- Keep SQL queries close to the module/service boundary that owns each business table (`app_configs`, `users`, `video_sources`, `favorites`, `playback_progress`, `search_histories`, `media_search_cache`, `playback_detail_cache`, `playback_sources_cache`, `history_update_cache`, `traffic_stats`).
+- Do not add feature-specific table methods to `DbPort` or `pg-db-adapter.ts`; keep the adapter focused on `query` and `transaction` primitives.
+- Keep `pg` and `@/infrastructure/db/*` out of Edge middleware/proxy (`src/proxy.ts`).
 
 ## UI Conventions
 

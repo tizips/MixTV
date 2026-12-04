@@ -335,4 +335,62 @@ describe("playback danmaku service", () => {
       }),
     );
   });
+
+  it("retries transient upstream 502/503 responses once and succeeds", async () => {
+    getDanmakuConfigMock.mockResolvedValue({
+      apiToken: "smonetv",
+      apiUrl: "https://smonedanmu.vercel.app",
+      enabled: true,
+      requestTimeoutSeconds: 30,
+      loadMode: "full",
+      updatedAt: null,
+    });
+
+    let matchAttempts = 0;
+    let commentAttempts = 0;
+
+    const fetchMock = vi.fn(async (input: RequestInfo | URL) => {
+      const url = String(input);
+
+      if (url.includes("/api/v2/match")) {
+        matchAttempts += 1;
+
+        if (matchAttempts === 1) {
+          return new Response("Bad Gateway", { status: 502 });
+        }
+
+        return new Response(JSON.stringify({ isMatched: true, matches: [{ episodeId: "episode-retry" }] }), {
+          headers: { "content-type": "application/json; charset=utf-8" },
+          status: 200,
+        });
+      }
+
+      if (url.includes("/api/v2/comment/episode-retry")) {
+        commentAttempts += 1;
+
+        if (commentAttempts === 1) {
+          return new Response("Service Unavailable", { status: 503 });
+        }
+
+        return new Response(JSON.stringify({ comments: [{ text: "recovered", time: 8, mode: 0 }] }), {
+          headers: { "content-type": "application/json; charset=utf-8" },
+          status: 200,
+        });
+      }
+
+      return new Response(null, { status: 404 });
+    });
+    vi.stubGlobal("fetch", fetchMock);
+
+    const result = await getPlaybackDanmaku({ title: "神墓年番", play_episodes: 1 });
+
+    expect(matchAttempts).toBe(2);
+    expect(commentAttempts).toBe(2);
+    expect(result).toEqual({
+      loadMode: "full",
+      items: [{ mode: 0, text: "recovered", time: 8 }],
+      segments: [],
+      episodeId: "episode-retry",
+    });
+  });
 });

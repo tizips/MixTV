@@ -326,7 +326,17 @@ function extractSegments(payload: unknown): PlaybackDanmakuSegment[] {
   return result;
 }
 
-async function fetchJson(fetcher: typeof fetch, url: URL, init: RequestInit, timeoutMs: number) {
+function isTransientStatus(status: number) {
+  return status === 429 || status >= 500;
+}
+
+function delay(ms: number) {
+  return new Promise<void>((resolve) => {
+    setTimeout(resolve, ms);
+  });
+}
+
+async function fetchJsonAttempt(fetcher: typeof fetch, url: URL, init: RequestInit, timeoutMs: number) {
   const controller = new AbortController();
   const timeout = setTimeout(() => controller.abort(), timeoutMs);
 
@@ -343,9 +353,42 @@ async function fetchJson(fetcher: typeof fetch, url: URL, init: RequestInit, tim
     } catch {
       return { payload: null, response, text };
     }
+  } catch (error) {
+    throw Object.assign(error instanceof Error ? error : new Error(String(error)), {
+      abortedByTimeout: controller.signal.aborted,
+    });
   } finally {
     clearTimeout(timeout);
   }
+}
+
+async function fetchJson(fetcher: typeof fetch, url: URL, init: RequestInit, timeoutMs: number) {
+  const maxAttempts = 2;
+
+  for (let attempt = 1; attempt <= maxAttempts; attempt += 1) {
+    try {
+      const result = await fetchJsonAttempt(fetcher, url, init, timeoutMs);
+
+      if (attempt < maxAttempts && isTransientStatus(result.response.status)) {
+        await delay(350);
+        continue;
+      }
+
+      return result;
+    } catch (error) {
+      const abortedByTimeout = Boolean(
+        error && typeof error === "object" && (error as { abortedByTimeout?: boolean }).abortedByTimeout,
+      );
+
+      if (abortedByTimeout || attempt >= maxAttempts) {
+        throw error;
+      }
+
+      await delay(350);
+    }
+  }
+
+  throw new Error("Unexpected fetchJson retry termination.");
 }
 
 export async function getPlaybackDanmaku(request: PlaybackDanmakuRequest, options: PlaybackDanmakuServiceOptions = {}): Promise<PlaybackDanmakuResult> {

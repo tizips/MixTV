@@ -1,29 +1,14 @@
-import { describe, expect, it, vi } from "vitest";
+import { describe, expect, it } from "vitest";
 import {
   clearCache,
   getCacheData,
   refreshCacheStats,
-  type AdminModulesStore,
 } from "@/modules/admin/server/cache-management-service";
-
-const createFakeStore = (initial: Record<string, unknown> = {}): AdminModulesStore => {
-  const data = new Map(Object.entries(initial));
-
-  return {
-    del: vi.fn(async (key: string) => {
-      data.delete(key);
-    }),
-    get: vi.fn(async (key: string) => data.get(key) ?? null),
-    script: vi.fn(async () => ({})) as AdminModulesStore["script"],
-    set: vi.fn(async (key: string, value: unknown) => {
-      data.set(key, value);
-    }),
-  };
-};
+import { createFakePgDb } from "../../helpers/fake-pg-db";
 
 describe("cache management service", () => {
   it("reads, refreshes, and clears cache data", async () => {
-    const store = createFakeStore();
+    const store = createFakePgDb();
     const cache = await getCacheData(store);
     expect(cache.categories.length).toBeGreaterThan(0);
 

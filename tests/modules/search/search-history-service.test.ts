@@ -22,13 +22,13 @@ describe("search history service", () => {
     resetSearchHistoryStoreForTest();
   });
 
-  it("stores search history through the db script adapter", async () => {
+  it("stores search history through the db adapter", async () => {
     await addSearchHistory("user-1", "庆余年");
     await addSearchHistory("user-1", "沙丘");
     await addSearchHistory("user-1", "庆余年");
 
     await expect(listSearchHistory("user-1")).resolves.toEqual(["庆余年", "沙丘"]);
-    expect(createDbAdapterMock).toHaveBeenCalledWith({ namespace: "user" });
+    expect(createDbAdapterMock).toHaveBeenCalledTimes(1);
   });
 
   it("separates search history by user", async () => {

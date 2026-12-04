@@ -23,7 +23,7 @@ export interface CacheData {
   updatedAt: string | null;
 }
 
-const key = "cache";
+const key = "cache_stats";
 
 const defaultCacheData: CacheData = {
   categories: [

@@ -83,7 +83,7 @@ export default async function PlayPage({ searchParams }: PlayPageProps) {
     return <PlayPageShell playbackPlaceholderError="请先登录后再播放。" />;
   }
 
-  const progressStore = process.env.STORAGE_TYPE ? createPlaybackProgressStore() : undefined;
+  const progressStore = process.env.DATABASE_URL ? createPlaybackProgressStore() : undefined;
   const result = await getPlaybackPageData(resolvedSearchParams, { progressStore, userId });
 
   if (result.status === "error") {

@@ -6,6 +6,7 @@ import {
   userPasswordPattern,
   userPasswordPatternMessage,
 } from "@/shared/user-credentials";
+import { normalizeTimestamp } from "./admin-modules-store";
 
 export class UserConfigValidationError extends Error {
   constructor(message: string) {
@@ -30,7 +31,7 @@ export interface UserCollection {
   updatedAt: string | null;
 }
 
-export type UserConfigStore = DbPort<unknown, string>;
+export type UserConfigStore = DbPort;
 
 type StoredUserRecord = UserItem & {
   passwordHash?: string;
@@ -42,8 +43,14 @@ type UserPatch = {
   status?: UserStatus;
 };
 
-const storeNamespace = "admin";
-const usersKey = "users";
+interface UserRow {
+  username: unknown;
+  role: unknown;
+  status: unknown;
+  password_hash: unknown;
+  created_at: unknown;
+  updated_at: unknown;
+}
 
 const userRoles = new Set<UserRole>(["owner", "user"]);
 const userStatuses = new Set<UserStatus>(["active", "banned"]);
@@ -52,22 +59,8 @@ const passwordHashIterations = 100_000;
 const passwordSaltBytes = 16;
 const passwordHashBits = 256;
 
-const readUsersScript = `
-return redis.call("HGETALL", KEYS[1])
-`;
-
-const saveUserScript = `
-redis.call("HSET", KEYS[1], ARGV[1], ARGV[2])
-return 1
-`;
-
-const deleteUserScript = `
-redis.call("HDEL", KEYS[1], ARGV[1])
-return 1
-`;
-
 export function createUserConfigStore(): UserConfigStore {
-  return createDbAdapter<unknown>({ namespace: storeNamespace });
+  return createDbAdapter();
 }
 
 function now() {
@@ -254,31 +247,6 @@ export async function verifyPasswordHash(password: string, storedHash: string) {
   }
 }
 
-function toHashRecord(value: unknown): Record<string, string> {
-  if (value && typeof value === "object" && !Array.isArray(value)) {
-    return Object.fromEntries(
-      Object.entries(value).filter((entry): entry is [string, string] => typeof entry[1] === "string"),
-    );
-  }
-
-  if (!Array.isArray(value)) {
-    return {};
-  }
-
-  const record: Record<string, string> = {};
-
-  for (let index = 0; index < value.length; index += 2) {
-    const key = value[index];
-    const fieldValue = value[index + 1];
-
-    if (typeof key === "string" && typeof fieldValue === "string") {
-      record[key] = fieldValue;
-    }
-  }
-
-  return record;
-}
-
 function toPublicUser(user: StoredUserRecord): UserItem {
   return {
     createdAt: user.createdAt,
@@ -289,35 +257,27 @@ function toPublicUser(user: StoredUserRecord): UserItem {
   };
 }
 
-function parseStoredUsers(record: Record<string, string>): StoredUserRecord[] {
-  return Object.entries(record)
-    .map(([username, rawUser]) => {
-      try {
-        const user = JSON.parse(rawUser) as Partial<StoredUserRecord>;
+function mapUserRow(row: UserRow): StoredUserRecord | null {
+  const username = typeof row.username === "string" ? row.username : "";
+  const createdAt = normalizeTimestamp(row.created_at);
 
-        if (
-          user.username !== username ||
-          !isOneOf(user.role, userRoles) ||
-          !isOneOf(user.status, userStatuses) ||
-          typeof user.createdAt !== "string"
-        ) {
-          return null;
-        }
+  if (
+    !username ||
+    !isOneOf(row.role, userRoles) ||
+    !isOneOf(row.status, userStatuses) ||
+    !createdAt
+  ) {
+    return null;
+  }
 
-        return {
-          createdAt: user.createdAt,
-          role: user.role,
-          status: user.status,
-          updatedAt: typeof user.updatedAt === "string" ? user.updatedAt : null,
-          username: user.username,
-          ...(typeof user.passwordHash === "string" ? { passwordHash: user.passwordHash } : {}),
-        };
-      } catch {
-        return null;
-      }
-    })
-    .filter((user): user is StoredUserRecord => user !== null)
-    .sort((left, right) => left.createdAt.localeCompare(right.createdAt) || left.username.localeCompare(right.username));
+  return {
+    createdAt,
+    role: row.role,
+    status: row.status,
+    updatedAt: normalizeTimestamp(row.updated_at),
+    username,
+    ...(typeof row.password_hash === "string" ? { passwordHash: row.password_hash } : {}),
+  };
 }
 
 function getUsersUpdatedAt(users: UserItem[]) {
@@ -328,27 +288,34 @@ function getUsersUpdatedAt(users: UserItem[]) {
 }
 
 async function readStoredUsers(store: UserConfigStore): Promise<StoredUserRecord[]> {
-  return parseStoredUsers(
-    toHashRecord(
-      await store.script(readUsersScript, {
-        keys: [usersKey],
-        readOnly: true,
-      }),
-    ),
+  const result = await store.query<UserRow>(
+    "SELECT username, role, status, password_hash, created_at, updated_at FROM users ORDER BY created_at ASC, username ASC",
   );
+
+  return result.rows
+    .map(mapUserRow)
+    .filter((user): user is StoredUserRecord => user !== null)
+    .sort((left, right) => left.createdAt.localeCompare(right.createdAt) || left.username.localeCompare(right.username));
 }
 
 async function saveUserRecord(user: StoredUserRecord, store: UserConfigStore) {
-  await store.script(saveUserScript, {
-    args: [user.username, JSON.stringify(user)],
-    keys: [usersKey],
-  });
-}
-
-async function saveUserRecords(users: StoredUserRecord[], store: UserConfigStore) {
-  for (const user of users) {
-    await saveUserRecord(user, store);
-  }
+  await store.query(
+    `INSERT INTO users (username, role, status, password_hash, created_at, updated_at)
+     VALUES ($1, $2, $3, $4, $5, $6)
+     ON CONFLICT (username) DO UPDATE SET
+       role = EXCLUDED.role,
+       status = EXCLUDED.status,
+       password_hash = COALESCE(EXCLUDED.password_hash, users.password_hash),
+       updated_at = EXCLUDED.updated_at`,
+    [
+      user.username,
+      user.role,
+      user.status,
+      user.passwordHash ?? null,
+      user.createdAt,
+      user.updatedAt,
+    ],
+  );
 }
 
 function toUserCollection(users: StoredUserRecord[]): UserCollection {
@@ -403,7 +370,7 @@ export async function createUser(input: unknown, store: UserConfigStore = create
     createdAt,
     updatedAt: null,
   };
-  await saveUserRecords([...(await getCurrentUsers(store)), user], store);
+  await saveUserRecord(user, store);
   return toPublicUser(user);
 }
 
@@ -427,9 +394,9 @@ export async function updateUser(
     ...(patch.password ? { passwordHash: await hashPassword(patch.password) } : {}),
     updatedAt: now(),
   };
-  const users = current.map((item) => (item.username === username ? updated : item));
-  await saveUserRecords(users, store);
+  await saveUserRecord(updated, store);
 
+  const users = current.map((item) => (item.username === username ? updated : item));
   return toUserCollection(users);
 }
 
@@ -467,13 +434,8 @@ export async function deleteUser(
     throw new UserConfigValidationError("user not found.");
   }
 
-  await store.script(deleteUserScript, {
-    args: [username],
-    keys: [usersKey],
-  });
+  await store.query("DELETE FROM users WHERE username = $1", [username]);
 
   const users = current.filter((user) => user.username !== username);
-  await saveUserRecords(users, store);
-
   return toUserCollection(users);
 }

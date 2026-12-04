@@ -55,7 +55,7 @@ export interface MigrateFavoriteOptions extends FavoriteServiceOptions {
   detail?: Awaited<ReturnType<typeof getVideoSourceDetail>>;
 }
 
-export type FavoriteStore = DbPort<unknown, string>;
+export type FavoriteStore = DbPort;
 
 export class FavoriteValidationError extends Error {
   constructor(message: string) {
@@ -64,47 +64,30 @@ export class FavoriteValidationError extends Error {
   }
 }
 
-const favoriteNamespace = "user";
+interface FavoriteRow {
+  user_id: unknown;
+  source: unknown;
+  resource_id: unknown;
+  cover: unknown;
+  douban_id: unknown;
+  original_episodes: unknown;
+  search_index: unknown;
+  remarks: unknown;
+  save_time: unknown;
+  search_title: unknown;
+  source_name: unknown;
+  title: unknown;
+  year: unknown;
+}
+
 const favoriteKeyDelimiter = ":";
 
-const readFavoritesScript = `
-return redis.call("HGETALL", KEYS[1])
-`;
-
-const readFavoriteScript = `
-return redis.call("HGET", KEYS[1], ARGV[1])
-`;
-
-const saveFavoriteScript = `
-redis.call("HSET", KEYS[1], ARGV[1], ARGV[2])
-return ARGV[2]
-`;
-
-const deleteFavoriteScript = `
-redis.call("HDEL", KEYS[1], ARGV[1])
-return redis.call("HGETALL", KEYS[1])
-`;
-
-const migrateFavoriteScript = `
-local current = redis.call("HGET", KEYS[1], ARGV[1])
-if not current then
-  return nil
-end
-redis.call("HSET", KEYS[1], ARGV[2], ARGV[3])
-redis.call("HDEL", KEYS[1], ARGV[1])
-return ARGV[3]
-`;
-
 export function createFavoriteStore(): FavoriteStore {
-  return createDbAdapter<unknown>({ namespace: favoriteNamespace });
+  return createDbAdapter();
 }
 
 export function createFavoriteKey(source: string, id: string) {
   return `${source.trim()}${favoriteKeyDelimiter}${id.trim()}`;
-}
-
-function createUserFavoriteHashKey(userId: string) {
-  return `${userId}:fav`;
 }
 
 function defaultNowMs() {
@@ -134,91 +117,54 @@ function readRequiredString(input: Record<string, unknown>, key: string) {
   return text;
 }
 
-function toHashRecord(value: unknown): Record<string, string> {
-  if (value && typeof value === "object" && !Array.isArray(value)) {
-    return Object.fromEntries(
-      Object.entries(value).filter((entry): entry is [string, string] => typeof entry[1] === "string"),
-    );
-  }
-
-  if (!Array.isArray(value)) {
-    return {};
-  }
-
-  const record: Record<string, string> = {};
-
-  for (let index = 0; index < value.length; index += 2) {
-    const key = value[index];
-    const fieldValue = value[index + 1];
-
-    if (typeof key === "string" && typeof fieldValue === "string") {
-      record[key] = fieldValue;
-    }
-  }
-
-  return record;
+function readInt(value: unknown): number | null {
+  const num = typeof value === "number" ? value : Number(value);
+  return Number.isFinite(num) ? Math.trunc(num) : null;
 }
 
-function parseStoredFavorite(rawFavorite: string): StoredFavoriteRecord | null {
-  try {
-    const parsed = JSON.parse(rawFavorite) as unknown;
-    if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
-      return null;
-    }
+function mapFavoriteRow(row: FavoriteRow): FavoriteItem | null {
+  const source = typeof row.source === "string" ? row.source : "";
+  const id = typeof row.resource_id === "string" ? row.resource_id : "";
+  const saveTime = readInt(row.save_time);
+  const doubanId = readInt(row.douban_id);
+  const originalEpisodes = readInt(row.original_episodes);
 
-    const favorite = parsed as Partial<StoredFavoriteRecord>;
-    if (
-      typeof favorite.cover !== "string" ||
-      typeof favorite.douban_id !== "number" ||
-      typeof favorite.original_episodes !== "number" ||
-      (typeof favorite.index !== "undefined" && typeof favorite.index !== "string") ||
-      typeof favorite.remarks !== "string" ||
-      typeof favorite.save_time !== "number" ||
-      typeof favorite.search_title !== "string" ||
-      typeof favorite.source_name !== "string" ||
-      typeof favorite.title !== "string" ||
-      typeof favorite.year !== "string"
-    ) {
-      return null;
-    }
-
-    return favorite as StoredFavoriteRecord;
-  } catch {
-    return null;
-  }
-}
-
-function sortFavorites(favorites: FavoriteItem[]) {
-  return [...favorites].sort((left, right) => right.save_time - left.save_time);
-}
-
-function parseFavoriteEntry(field: string, rawFavorite: string): FavoriteItem | null {
-  const delimiterIndex = field.indexOf(favoriteKeyDelimiter);
-
-  if (delimiterIndex <= 0 || delimiterIndex === field.length - 1) {
-    return null;
-  }
-
-  const record = parseStoredFavorite(rawFavorite);
-
-  if (!record) {
+  if (
+    !source ||
+    !id ||
+    typeof row.cover !== "string" ||
+    doubanId === null ||
+    originalEpisodes === null ||
+    typeof row.remarks !== "string" ||
+    saveTime === null ||
+    typeof row.search_title !== "string" ||
+    typeof row.source_name !== "string" ||
+    typeof row.title !== "string" ||
+    typeof row.year !== "string"
+  ) {
     return null;
   }
 
   return {
-    id: field.slice(delimiterIndex + 1),
-    source: field.slice(0, delimiterIndex),
-    ...record,
+    id,
+    source,
+    cover: row.cover,
+    douban_id: doubanId,
+    ...(typeof row.search_index === "string" && row.search_index
+      ? { index: row.search_index }
+      : {}),
+    original_episodes: originalEpisodes,
+    remarks: row.remarks,
+    save_time: saveTime,
+    search_title: row.search_title,
+    source_name: row.source_name,
+    title: row.title,
+    year: row.year,
   };
 }
 
-async function readFavoriteRecord(userId: string, store: FavoriteStore) {
-  return toHashRecord(
-    await store.script(readFavoritesScript, {
-      keys: [createUserFavoriteHashKey(userId)],
-      readOnly: true,
-    }),
-  );
+function sortFavorites(favorites: FavoriteItem[]) {
+  return [...favorites].sort((left, right) => right.save_time - left.save_time);
 }
 
 function readFavoriteInput(input: unknown) {
@@ -258,7 +204,6 @@ export async function createFavorite(input: unknown, options: FavoriteServiceOpt
   const { id, source: sourceKey } = readFavoriteInput(input);
   const store = options.store ?? createFavoriteStore();
   const videoSourceStore = options.videoSourceStore ?? createVideoSourceStore();
-  const favoriteKey = createFavoriteKey(sourceKey, id);
   const source = await findSource(sourceKey, videoSourceStore);
   const detail = await (options.detailFetcher ?? getVideoSourceDetail)(source, id, {
     ...(options.fetcher ? { fetcher: options.fetcher } : {}),
@@ -284,10 +229,39 @@ export async function createFavorite(input: unknown, options: FavoriteServiceOpt
     year: detail.year,
   };
 
-  await store.script(saveFavoriteScript, {
-    args: [favoriteKey, JSON.stringify(record)],
-    keys: [createUserFavoriteHashKey(options.userId)],
-  });
+  await store.query(
+    `INSERT INTO favorites (
+       user_id, source, resource_id, cover, douban_id, original_episodes,
+       search_index, remarks, save_time, search_title, source_name, title, year
+     )
+     VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13)
+     ON CONFLICT (user_id, source, resource_id) DO UPDATE SET
+       cover = EXCLUDED.cover,
+       douban_id = EXCLUDED.douban_id,
+       original_episodes = EXCLUDED.original_episodes,
+       search_index = EXCLUDED.search_index,
+       remarks = EXCLUDED.remarks,
+       save_time = EXCLUDED.save_time,
+       search_title = EXCLUDED.search_title,
+       source_name = EXCLUDED.source_name,
+       title = EXCLUDED.title,
+       year = EXCLUDED.year`,
+    [
+      options.userId,
+      sourceKey,
+      id,
+      record.cover,
+      record.douban_id,
+      record.original_episodes,
+      record.index ?? null,
+      record.remarks,
+      record.save_time,
+      record.search_title,
+      record.source_name,
+      record.title,
+      record.year,
+    ],
+  );
 
   return { id, source: sourceKey, ...record };
 }
@@ -314,22 +288,9 @@ export async function migrateFavoriteRecord(
   }
 
   const store = options.store ?? createFavoriteStore();
-  const userFavoriteHashKey = createUserFavoriteHashKey(options.userId);
-  const currentFavoriteKey = createFavoriteKey(current.source, current.id);
-  const targetFavoriteKey = createFavoriteKey(target.source, target.id);
-  const currentRawFavorite = await store.script<string | null>(readFavoriteScript, {
-    args: [currentFavoriteKey],
-    keys: [userFavoriteHashKey],
-    readOnly: true,
-  });
+  const existing = await getFavoriteItem(options.userId, current, { store });
 
-  if (!currentRawFavorite) {
-    return null;
-  }
-
-  const currentFavorite = parseStoredFavorite(currentRawFavorite);
-
-  if (!currentFavorite) {
+  if (!existing) {
     return null;
   }
 
@@ -342,7 +303,7 @@ export async function migrateFavoriteRecord(
   const episodeCount = detail.episodes.length;
   const record: StoredFavoriteRecord = {
     cover: detail.posterUrl,
-    douban_id: currentFavorite.douban_id,
+    douban_id: existing.douban_id,
     index: createFavoriteIndex({
       className: detail.className,
       title: detail.title,
@@ -351,29 +312,88 @@ export async function migrateFavoriteRecord(
     }),
     original_episodes: episodeCount,
     remarks: detail.remarks || (episodeCount > 0 ? `更新至${episodeCount}集` : ""),
-    save_time: currentFavorite.save_time,
-    search_title: currentFavorite.search_title,
+    save_time: existing.save_time,
+    search_title: existing.search_title,
     source_name: detail.sourceName,
     title: detail.title,
     year: detail.year,
   };
 
-  const migratedFavorite = await store.script<string | null>(migrateFavoriteScript, {
-    args: [currentFavoriteKey, targetFavoriteKey, JSON.stringify(record)],
-    keys: [userFavoriteHashKey],
+  const migrated = await store.transaction(async (client) => {
+    const check = await client.query<{ resource_id: unknown }>(
+      "SELECT resource_id FROM favorites WHERE user_id = $1 AND source = $2 AND resource_id = $3 LIMIT 1",
+      [options.userId, current.source, current.id],
+    );
+
+    if (check.rows.length === 0) {
+      return false;
+    }
+
+    await client.query(
+      `INSERT INTO favorites (
+         user_id, source, resource_id, cover, douban_id, original_episodes,
+         search_index, remarks, save_time, search_title, source_name, title, year
+       )
+       VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13)
+       ON CONFLICT (user_id, source, resource_id) DO UPDATE SET
+         cover = EXCLUDED.cover,
+         douban_id = EXCLUDED.douban_id,
+         original_episodes = EXCLUDED.original_episodes,
+         search_index = EXCLUDED.search_index,
+         remarks = EXCLUDED.remarks,
+         save_time = EXCLUDED.save_time,
+         search_title = EXCLUDED.search_title,
+         source_name = EXCLUDED.source_name,
+         title = EXCLUDED.title,
+         year = EXCLUDED.year`,
+      [
+        options.userId,
+        target.source,
+        target.id,
+        record.cover,
+        record.douban_id,
+        record.original_episodes,
+        record.index ?? null,
+        record.remarks,
+        record.save_time,
+        record.search_title,
+        record.source_name,
+        record.title,
+        record.year,
+      ],
+    );
+
+    await client.query(
+      "DELETE FROM favorites WHERE user_id = $1 AND source = $2 AND resource_id = $3",
+      [options.userId, current.source, current.id],
+    );
+
+    return true;
   });
 
-  if (!migratedFavorite) {
+  if (!migrated) {
     return null;
   }
 
   return { id: target.id, source: target.source, ...record };
 }
 
-export async function listFavorites(userId: string, { store = createFavoriteStore() }: { store?: FavoriteStore } = {}) {
+export async function listFavorites(
+  userId: string,
+  { store = createFavoriteStore() }: { store?: FavoriteStore } = {},
+) {
+  const result = await store.query<FavoriteRow>(
+    `SELECT user_id, source, resource_id, cover, douban_id, original_episodes,
+            search_index, remarks, save_time, search_title, source_name, title, year
+     FROM favorites
+     WHERE user_id = $1
+     ORDER BY save_time DESC`,
+    [userId],
+  );
+
   return sortFavorites(
-    Object.entries(await readFavoriteRecord(userId, store))
-      .map(([field, value]) => parseFavoriteEntry(field, value))
+    result.rows
+      .map(mapFavoriteRow)
       .filter((favorite): favorite is FavoriteItem => favorite !== null),
   );
 }
@@ -384,18 +404,17 @@ export async function getFavoriteItem(
   { store = createFavoriteStore() }: { store?: FavoriteStore } = {},
 ) {
   const { id, source } = readFavoriteInput(input);
-  const favoriteKey = createFavoriteKey(source, id);
-  const rawFavorite = await store.script<string | null>(readFavoriteScript, {
-    args: [favoriteKey],
-    keys: [createUserFavoriteHashKey(userId)],
-    readOnly: true,
-  });
+  const result = await store.query<FavoriteRow>(
+    `SELECT user_id, source, resource_id, cover, douban_id, original_episodes,
+            search_index, remarks, save_time, search_title, source_name, title, year
+     FROM favorites
+     WHERE user_id = $1 AND source = $2 AND resource_id = $3
+     LIMIT 1`,
+    [userId, source, id],
+  );
 
-  if (typeof rawFavorite !== "string") {
-    return null;
-  }
-
-  return parseFavoriteEntry(favoriteKey, rawFavorite);
+  const row = result.rows[0];
+  return row ? mapFavoriteRow(row) : null;
 }
 
 export async function hasFavorite(
@@ -404,15 +423,12 @@ export async function hasFavorite(
   { store = createFavoriteStore() }: { store?: FavoriteStore } = {},
 ) {
   const { id, source } = readFavoriteInput(input);
-  const favoriteKey = createFavoriteKey(source, id);
-
-  return Boolean(
-    await store.script(readFavoriteScript, {
-      args: [favoriteKey],
-      keys: [createUserFavoriteHashKey(userId)],
-      readOnly: true,
-    }),
+  const result = await store.query<{ exists?: unknown; resource_id?: unknown }>(
+    "SELECT resource_id FROM favorites WHERE user_id = $1 AND source = $2 AND resource_id = $3 LIMIT 1",
+    [userId, source, id],
   );
+
+  return result.rows.length > 0;
 }
 
 export async function deleteFavorite(
@@ -421,20 +437,11 @@ export async function deleteFavorite(
   { store = createFavoriteStore() }: { store?: FavoriteStore } = {},
 ) {
   const { id, source } = readFavoriteInput(input);
-  const normalizedFavoriteKey = createFavoriteKey(source, id);
 
-  if (!normalizedFavoriteKey) {
-    throw new FavoriteValidationError("favorite key is required.");
-  }
-
-  const result = await store.script(deleteFavoriteScript, {
-    args: [normalizedFavoriteKey],
-    keys: [createUserFavoriteHashKey(userId)],
-  });
-
-  return sortFavorites(
-    Object.entries(toHashRecord(result))
-      .map(([field, value]) => parseFavoriteEntry(field, value))
-      .filter((favorite): favorite is FavoriteItem => favorite !== null),
+  await store.query(
+    "DELETE FROM favorites WHERE user_id = $1 AND source = $2 AND resource_id = $3",
+    [userId, source, id],
   );
+
+  return listFavorites(userId, { store });
 }

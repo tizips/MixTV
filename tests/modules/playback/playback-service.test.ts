@@ -1,24 +1,12 @@
 import { describe, expect, it, vi } from "vitest";
 import type { VideoSourceResource } from "@/integrations/video-sources";
-import type { VideoSourceStore } from "@/modules/admin";
 import { getPlaybackPageData } from "@/modules/playback/server/playback-service";
-import type { DbPort, DbScriptOptions } from "@/shared/db/db-port";
+import { createFakePgDb } from "../../helpers/fake-pg-db";
 
-function createStore(record: Record<string, string>): VideoSourceStore {
-  const script: VideoSourceStore["script"] = async <TResult = unknown>() => record as TResult;
-
+function createSourceRow(overrides: Record<string, unknown> = {}) {
   return {
-    get: vi.fn(),
-    set: vi.fn(),
-    del: vi.fn(),
-    script: vi.fn(script) as VideoSourceStore["script"],
-  };
-}
-
-function createSource(overrides: Record<string, unknown> = {}) {
-  return JSON.stringify({
     adult: false,
-    apiUrl: "https://source.test/api.php/provide/vod",
+    api_url: "https://source.test/api.php/provide/vod",
     key: "dyttzyapi.com",
     name: "电影天堂资源",
     no: 1,
@@ -26,108 +14,8 @@ function createSource(overrides: Record<string, unknown> = {}) {
     type: "normal",
     validity: "valid",
     weight: 50,
-    updatedAt: "2026-05-15T00:00:00.000Z",
+    updated_at: "2026-05-15T00:00:00.000Z",
     ...overrides,
-  });
-}
-
-function createCacheStore(initialValues: Record<string, unknown> = {}): DbPort<unknown, string> {
-  const values = new Map(Object.entries(initialValues).map(([key, value]) => [key, JSON.stringify(value)]));
-  const script: DbPort<unknown, string>["script"] = async <TResult = unknown>(
-    scriptText: string,
-    options: DbScriptOptions<string> = {},
-  ) => {
-    const key = options.keys?.[0] ?? "";
-
-    if (scriptText.includes("HGETALL")) {
-      return Object.entries(Object.fromEntries(values)).flat() as TResult;
-    }
-
-    if (scriptText.includes("GET")) {
-      return (values.get(key) ?? null) as TResult;
-    }
-
-    values.set(key, String(options.args?.[0] ?? ""));
-    return 1 as TResult;
-  };
-
-  return {
-    get: vi.fn(),
-    set: vi.fn(),
-    del: vi.fn(),
-    script: vi.fn(script) as DbPort<unknown, string>["script"],
-  };
-}
-
-type ScriptProgressStore = DbPort<unknown, string> & {
-  dumpHash: (key: string) => Record<string, string>;
-};
-
-type ScriptFavoriteStore = DbPort<unknown, string> & {
-  dumpHash: (key: string) => Record<string, string>;
-};
-
-function createProgressStore(initialValues: Record<string, unknown> = {}): ScriptProgressStore {
-  const values = new Map(
-    Object.entries(initialValues).map(([field, value]) => [field, typeof value === "string" ? value : JSON.stringify(value)]),
-  );
-  const script: ScriptProgressStore["script"] = async <TResult = unknown>(scriptText: string, options?: DbScriptOptions<string>) => {
-    const field = String(options?.args?.[0] ?? "");
-
-    if (scriptText.includes("HGETALL")) {
-      return Object.entries(Object.fromEntries(values)).flat() as TResult;
-    }
-
-    if (scriptText.includes("HGET")) {
-      return (values.get(field) ?? null) as TResult;
-    }
-
-    if (scriptText.includes("HSET")) {
-      values.set(field, String(options?.args?.[1] ?? ""));
-      return String(options?.args?.[1] ?? "") as TResult;
-    }
-
-    if (scriptText.includes("HDEL")) {
-      values.delete(field);
-      return 1 as TResult;
-    }
-
-    return null as TResult;
-  };
-
-  return {
-    del: vi.fn(),
-    dumpHash(key) {
-      return key === "user-1:pr" ? Object.fromEntries(values) : {};
-    },
-    get: vi.fn(),
-    set: vi.fn(),
-    script: vi.fn(script) as ScriptProgressStore["script"],
-  };
-}
-
-function createFavoriteStore(initialValues: Record<string, unknown> = {}): ScriptFavoriteStore {
-  const values = new Map(
-    Object.entries(initialValues).map(([field, value]) => [field, typeof value === "string" ? value : JSON.stringify(value)]),
-  );
-  const script: ScriptFavoriteStore["script"] = async <TResult = unknown>(scriptText: string, options?: DbScriptOptions<string>) => {
-    const field = String(options?.args?.[0] ?? "");
-
-    if (scriptText.includes("HGET")) {
-      return (values.get(field) ?? null) as TResult;
-    }
-
-    return null as TResult;
-  };
-
-  return {
-    del: vi.fn(),
-    dumpHash(key) {
-      return key === "user-1:fav" ? Object.fromEntries(values) : {};
-    },
-    get: vi.fn(),
-    set: vi.fn(),
-    script: vi.fn(script) as ScriptFavoriteStore["script"],
   };
 }
 
@@ -151,7 +39,7 @@ function createResource(overrides: Partial<VideoSourceResource> = {}): VideoSour
 
 describe("getPlaybackPageData", () => {
   it("returns a placeholder error when source is missing", async () => {
-    const result = await getPlaybackPageData({ id: "80474" }, { videoSourceStore: createStore({}) });
+    const result = await getPlaybackPageData({ id: "80474" }, { videoSourceStore: createFakePgDb() });
 
     expect(result).toEqual({
       error: "缺少 source 或 id 参数，无法加载播放信息。",
@@ -160,7 +48,7 @@ describe("getPlaybackPageData", () => {
   });
 
   it("returns a placeholder error when id is missing", async () => {
-    const result = await getPlaybackPageData({ source: "dyttzyapi.com" }, { videoSourceStore: createStore({}) });
+    const result = await getPlaybackPageData({ source: "dyttzyapi.com" }, { videoSourceStore: createFakePgDb() });
 
     expect(result).toEqual({
       error: "缺少 source 或 id 参数，无法加载播放信息。",
@@ -173,9 +61,9 @@ describe("getPlaybackPageData", () => {
     const result = await getPlaybackPageData(
       { id: "80474", source: "dyttzyapi.com" },
       {
-        cacheStore: createCacheStore(),
+        cacheStore: createFakePgDb(),
         detailFetcher,
-        videoSourceStore: createStore({ "dyttzyapi.com": createSource() }),
+        videoSourceStore: createFakePgDb({ video_sources: [createSourceRow()] }),
       },
     );
 
@@ -226,36 +114,35 @@ describe("getPlaybackPageData", () => {
 
   it("caches third-party detail for one hour by source key and resource id", async () => {
     const detailFetcher = vi.fn(async () => createResource({ doubanId: 34925294 }));
-    const cacheStore = createCacheStore();
+    const cacheStore = createFakePgDb();
 
     await getPlaybackPageData(
       { id: "80474", source: "dyttzyapi.com" },
       {
         cacheStore,
         detailFetcher,
-        videoSourceStore: createStore({ "dyttzyapi.com": createSource() }),
+        videoSourceStore: createFakePgDb({ video_sources: [createSourceRow()] }),
       },
     );
 
-    expect(cacheStore.script).toHaveBeenCalledWith(expect.stringContaining("EX"), {
-      args: [
-        JSON.stringify({
-          total_episodes: 2,
-          id: "80474",
-          idx: "douban:34925294",
-          key: "dyttzyapi.com",
-          cover: "https://image.test/poster.jpg",
-          source: "电影天堂资源",
-          title: "资源站标题",
-          year: "2026",
-          remarks: "更新至2集",
-          tag: "剧集",
-          episodes: ["https://media.test/1.m3u8", "https://media.test/2.m3u8"],
-          description: "播放详情简介",
-        }),
-        3600,
-      ],
-      keys: ["cache:video:dyttzyapi.com:80474"],
+    expect(cacheStore.state.playback_detail_cache).toHaveLength(1);
+    expect(cacheStore.state.playback_detail_cache[0]).toMatchObject({
+      source_key: "dyttzyapi.com",
+      resource_id: "80474",
+      payload: {
+        total_episodes: 2,
+        id: "80474",
+        idx: "douban:34925294",
+        key: "dyttzyapi.com",
+        cover: "https://image.test/poster.jpg",
+        source: "电影天堂资源",
+        title: "资源站标题",
+        year: "2026",
+        remarks: "更新至2集",
+        tag: "剧集",
+        episodes: ["https://media.test/1.m3u8", "https://media.test/2.m3u8"],
+        description: "播放详情简介",
+      },
     });
   });
 
@@ -264,24 +151,31 @@ describe("getPlaybackPageData", () => {
     const result = await getPlaybackPageData(
       { id: "80474", source: "dyttzyapi.com" },
       {
-        cacheStore: createCacheStore({
-          "cache:video:dyttzyapi.com:80474": {
-            total_episodes: 2,
-            id: "80474",
-            idx: "douban:34925294",
-            key: "dyttzyapi.com",
-            cover: "https://image.test/cached.jpg",
-            source: "缓存资源站",
-            title: "Cached Title",
-            year: "2026",
-            remarks: "更新至2集",
-            tag: "国产剧",
-            episodes: ["https://media.test/1.m3u8", "https://media.test/2.m3u8"],
-            description: "缓存简介",
-          },
+        cacheStore: createFakePgDb({
+          playback_detail_cache: [
+            {
+              source_key: "dyttzyapi.com",
+              resource_id: "80474",
+              payload: {
+                total_episodes: 2,
+                id: "80474",
+                idx: "douban:34925294",
+                key: "dyttzyapi.com",
+                cover: "https://image.test/cached.jpg",
+                source: "缓存资源站",
+                title: "Cached Title",
+                year: "2026",
+                remarks: "更新至2集",
+                tag: "国产剧",
+                episodes: ["https://media.test/1.m3u8", "https://media.test/2.m3u8"],
+                description: "缓存简介",
+              },
+              expires_at: new Date(Date.now() + 3600_000).toISOString(),
+            },
+          ],
         }),
         detailFetcher,
-        videoSourceStore: createStore({ "dyttzyapi.com": createSource() }),
+        videoSourceStore: createFakePgDb({ video_sources: [createSourceRow()] }),
       },
     );
 
@@ -300,9 +194,18 @@ describe("getPlaybackPageData", () => {
     const result = await getPlaybackPageData(
       { id: "80474", source: "dyttzyapi.com" },
       {
-        cacheStore: createCacheStore({ "cache:video:dyttzyapi.com:80474": createResource({ title: "Cached Title" }) }),
+        cacheStore: createFakePgDb({
+          playback_detail_cache: [
+            {
+              source_key: "dyttzyapi.com",
+              resource_id: "80474",
+              payload: createResource({ title: "Cached Title" }) as unknown as Record<string, unknown>,
+              expires_at: new Date(Date.now() + 3600_000).toISOString(),
+            },
+          ],
+        }),
         detailFetcher,
-        videoSourceStore: createStore({ "dyttzyapi.com": createSource() }),
+        videoSourceStore: createFakePgDb({ video_sources: [createSourceRow()] }),
       },
     );
 
@@ -312,22 +215,25 @@ describe("getPlaybackPageData", () => {
 
   it("creates zero playback progress when a signed-in user opens a resource without existing progress", async () => {
     const detailFetcher = vi.fn(async () => createResource());
-    const progressStore = createProgressStore();
+    const progressStore = createFakePgDb();
 
     const result = await getPlaybackPageData(
       { id: "80474", source: "dyttzyapi.com" },
       {
-        cacheStore: createCacheStore(),
+        cacheStore: createFakePgDb(),
         detailFetcher,
         now: () => 1768535315661,
         progressStore,
         userId: "user-1",
-        videoSourceStore: createStore({ "dyttzyapi.com": createSource() }),
+        videoSourceStore: createFakePgDb({ video_sources: [createSourceRow()] }),
       },
     );
 
     expect(result.status).toBe("ready");
-    expect(JSON.parse(progressStore.dumpHash("user-1:pr")["dyttzyapi.com:80474"] ?? "{}")).toMatchObject({
+    expect(progressStore.state.playback_progress[0]).toMatchObject({
+      user_id: "user-1",
+      source: "dyttzyapi.com",
+      resource_id: "80474",
       play_episodes: 1,
       play_time: 0,
       total_time: 0,
@@ -335,58 +241,68 @@ describe("getPlaybackPageData", () => {
   });
 
   it("resumes from existing playback progress without overwriting it", async () => {
-    const progressStore = createProgressStore({
-      "dyttzyapi.com:80474": {
-        cover: "https://image.test/poster.jpg",
-        douban_id: 0,
-        original_episodes: 2,
-        play_time: 125,
-        play_episodes: 2,
-        remarks: "更新至2集",
-        save_time: 1768535315661,
-        search_title: "",
-        source_name: "电影天堂资源",
-        title: "资源站标题",
-        total_episodes: 2,
-        total_time: 1247,
-        year: "2026",
-      },
+    const progressStore = createFakePgDb({
+      playback_progress: [
+        {
+          user_id: "user-1",
+          source: "dyttzyapi.com",
+          resource_id: "80474",
+          cover: "https://image.test/poster.jpg",
+          douban_id: 0,
+          search_index: "2026:tv:资源站标题",
+          original_episodes: 2,
+          play_time: 125,
+          play_episodes: 2,
+          remarks: "更新至2集",
+          save_time: 1768535315661,
+          search_title: "",
+          source_name: "电影天堂资源",
+          title: "资源站标题",
+          total_time: 1247,
+          year: "2026",
+        },
+      ],
     });
 
     const result = await getPlaybackPageData(
       { id: "80474", source: "dyttzyapi.com" },
       {
-        cacheStore: createCacheStore(),
+        cacheStore: createFakePgDb(),
         detailFetcher: vi.fn(async () => createResource()),
         now: () => 1768535319999,
         progressStore,
         userId: "user-1",
-        videoSourceStore: createStore({ "dyttzyapi.com": createSource() }),
+        videoSourceStore: createFakePgDb({ video_sources: [createSourceRow()] }),
       },
     );
 
     expect(result.status === "ready" ? result.data.play_episodes : null).toBe(2);
     expect(result.status === "ready" ? result.data.play_time : null).toBe(125);
-    expect(JSON.parse(progressStore.dumpHash("user-1:pr")["dyttzyapi.com:80474"] ?? "{}").save_time).toBe(1768535315661);
+    expect(progressStore.state.playback_progress[0]?.save_time).toBe(1768535315661);
   });
 
   it("keeps the requested playback source and migrates matching history to it", async () => {
-    const progressStore = createProgressStore({
-      "alpha:80474": {
-        cover: "https://image.test/alpha.jpg",
-        douban_id: 0,
-        index: "2026:tv:资源站标题",
-        original_episodes: 2,
-        play_time: 125,
-        play_episodes: 2,
-        remarks: "更新至2集",
-        save_time: 1768535315661,
-        search_title: "",
-        source_name: "Alpha Source",
-        title: "资源站标题",
-        total_time: 1247,
-        year: "2026",
-      },
+    const progressStore = createFakePgDb({
+      playback_progress: [
+        {
+          user_id: "user-1",
+          source: "alpha",
+          resource_id: "80474",
+          cover: "https://image.test/alpha.jpg",
+          douban_id: 0,
+          search_index: "2026:tv:资源站标题",
+          original_episodes: 2,
+          play_time: 125,
+          play_episodes: 2,
+          remarks: "更新至2集",
+          save_time: 1768535315661,
+          search_title: "",
+          source_name: "Alpha Source",
+          title: "资源站标题",
+          total_time: 1247,
+          year: "2026",
+        },
+      ],
     });
     const detailFetcher = vi.fn(async (source) => {
       if (source.key === "alpha") {
@@ -421,13 +337,15 @@ describe("getPlaybackPageData", () => {
     const result = await getPlaybackPageData(
       { id: "90001", source: "beta" },
       {
-        cacheStore: createCacheStore(),
+        cacheStore: createFakePgDb(),
         detailFetcher,
         progressStore,
         userId: "user-1",
-        videoSourceStore: createStore({
-          alpha: createSource({ key: "alpha", name: "Alpha Source" }),
-          beta: createSource({ key: "beta", name: "Beta Source" }),
+        videoSourceStore: createFakePgDb({
+          video_sources: [
+            createSourceRow({ key: "alpha", name: "Alpha Source" }),
+            createSourceRow({ key: "beta", name: "Beta Source" }),
+          ],
         }),
       },
     );
@@ -448,47 +366,53 @@ describe("getPlaybackPageData", () => {
       {},
     );
     expect(detailFetcher).toHaveBeenCalledTimes(1);
-    expect(JSON.parse(progressStore.dumpHash("user-1:pr")["beta:90001"] ?? "{}")).toMatchObject({
+    expect(progressStore.state.playback_progress).toHaveLength(1);
+    expect(progressStore.state.playback_progress[0]).toMatchObject({
+      source: "beta",
+      resource_id: "90001",
       play_episodes: 2,
       play_time: 125,
       source_name: "Beta Source",
     });
-    expect(progressStore.dumpHash("user-1:pr")["alpha:80474"]).toBeUndefined();
   });
 
   it("returns the direct favorite state for the requested playback resource", async () => {
-    const favoriteStore = createFavoriteStore({
-      "dyttzyapi.com:80474": {
-        cover: "https://image.test/poster.jpg",
-        douban_id: 0,
-        original_episodes: 2,
-        remarks: "更新至2集",
-        save_time: 1768535315661,
-        search_title: "",
-        source_name: "电影天堂资源",
-        title: "资源站标题",
-        total_episodes: 2,
-        year: "2026",
-      },
+    const favoriteStore = createFakePgDb({
+      favorites: [
+        {
+          user_id: "user-1",
+          source: "dyttzyapi.com",
+          resource_id: "80474",
+          cover: "https://image.test/poster.jpg",
+          douban_id: 0,
+          original_episodes: 2,
+          search_index: null,
+          remarks: "更新至2集",
+          save_time: 1768535315661,
+          search_title: "",
+          source_name: "电影天堂资源",
+          title: "资源站标题",
+          year: "2026",
+        },
+      ],
     });
 
     const result = await getPlaybackPageData(
       { id: "80474", source: "dyttzyapi.com" },
       {
-        cacheStore: createCacheStore(),
+        cacheStore: createFakePgDb(),
         detailFetcher: vi.fn(async () => createResource()),
         favoriteStore,
-        progressStore: createProgressStore(),
+        progressStore: createFakePgDb(),
         userId: "user-1",
-        videoSourceStore: createStore({ "dyttzyapi.com": createSource() }),
+        videoSourceStore: createFakePgDb({ video_sources: [createSourceRow()] }),
       },
     );
 
     expect(result.status === "ready" ? result.data.is_favorite : null).toBe(true);
-    expect(favoriteStore.script).toHaveBeenCalledWith(expect.stringContaining("HGET"), {
-      args: ["dyttzyapi.com:80474"],
-      keys: ["user-1:fav"],
-      readOnly: true,
-    });
+    expect(favoriteStore.queryMock).toHaveBeenCalledWith(
+      expect.stringContaining("FROM favorites WHERE user_id = $1 AND source = $2 AND resource_id = $3"),
+      ["user-1", "dyttzyapi.com", "80474"],
+    );
   });
 });

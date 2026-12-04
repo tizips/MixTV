@@ -43,29 +43,27 @@ vi.mock("@/modules/stats", () => ({
 
 describe("playback source switch API route", () => {
   const progressStore = {
-    del: vi.fn(async () => undefined),
-    get: vi.fn(async () => null),
-    script: vi.fn(async () => null),
-    set: vi.fn(async () => undefined),
+    query: vi.fn(async () => ({ rows: [], rowCount: 0 })),
+    transaction: vi.fn(),
   };
 
-  const originalStorageType = process.env.STORAGE_TYPE;
+  const originalDatabaseUrl = process.env.DATABASE_URL;
 
   beforeEach(() => {
     authMock.mockReset();
     switchPlaybackSourceMock.mockReset();
     createPlaybackProgressStoreMock.mockReset();
     deleteHistoryPlaybackProgressMock.mockReset();
-    process.env.STORAGE_TYPE = "upstash";
+    process.env.DATABASE_URL = "postgresql://postgres:password@localhost:5432/mixtv";
   });
 
   afterEach(() => {
-    if (originalStorageType === undefined) {
-      delete process.env.STORAGE_TYPE;
+    if (originalDatabaseUrl === undefined) {
+      delete process.env.DATABASE_URL;
       return;
     }
 
-    process.env.STORAGE_TYPE = originalStorageType;
+    process.env.DATABASE_URL = originalDatabaseUrl;
   });
 
   it("uses the Node.js runtime for source switching", () => {

@@ -1,101 +1,25 @@
 import { describe, expect, it, vi } from "vitest";
 import type { VideoSourceResource } from "@/integrations/video-sources";
-import type { VideoSourceStore } from "@/modules/admin/server/video-source-service";
-import {
-  switchPlaybackSource,
-} from "@/modules/playback/server/playback-source-switch-service";
-import type { DbPort, DbScriptOptions } from "@/shared/db/db-port";
+import { switchPlaybackSource } from "@/modules/playback/server/playback-source-switch-service";
+import { createFakePgDb } from "../../helpers/fake-pg-db";
 
-type ProgressStore = DbPort<unknown, string> & {
-  dumpHash: (key: string) => Record<string, string>;
-};
-
-type HashStore = DbPort<unknown, string> & {
-  dumpHash: (key: string) => Record<string, string>;
-};
-
-function createHashStore(initialValues: Record<string, Record<string, string>> = {}): HashStore {
-  const values = new Map(Object.entries(initialValues).map(([key, record]) => [key, { ...record }]));
-  const script: HashStore["script"] = async <TResult = unknown>(scriptText: string, options: DbScriptOptions<string> = {}) => {
-    const key = options.keys?.[0] ?? "";
-    const field = String(options.args?.[0] ?? "");
-    const value = String(options.args?.[1] ?? "");
-    const thirdValue = String(options.args?.[2] ?? "");
-    const hash = values.get(key) ?? {};
-
-    if (scriptText.includes("HGET") && scriptText.includes("HSET") && scriptText.includes("HDEL")) {
-      const storedValue = hash[field];
-
-      if (storedValue === undefined) {
-        return null as TResult;
-      }
-
-      hash[value] = thirdValue;
-      delete hash[field];
-      values.set(key, hash);
-      return thirdValue as TResult;
-    }
-
-    if (scriptText.includes("HGET")) {
-      return (hash[field] ?? null) as TResult;
-    }
-
-    if (scriptText.includes("HSET")) {
-      hash[field] = value;
-      values.set(key, hash);
-      return value as TResult;
-    }
-
-    if (scriptText.includes("HDEL")) {
-      delete hash[field];
-      if (Object.keys(hash).length === 0) {
-        values.delete(key);
-      } else {
-        values.set(key, hash);
-      }
-      return 1 as TResult;
-    }
-
-    return null as TResult;
-  };
-
-  return {
-    del: vi.fn(async () => undefined),
-    dumpHash(key) {
-      return { ...(values.get(key) ?? {}) };
-    },
-    get: vi.fn(async () => null),
-    script: vi.fn(script) as HashStore["script"],
-    set: vi.fn(async () => undefined),
-  };
-}
-
-function createProgressStore(initialValues: Record<string, Record<string, string>> = {}): ProgressStore {
-  return createHashStore(initialValues);
-}
-
-function createVideoSourceStore(): VideoSourceStore {
-  const script: VideoSourceStore["script"] = async <TResult = unknown>() => ({
-    alpha: JSON.stringify({
-      adult: false,
-      apiUrl: "https://alpha.test/api.php/provide/vod",
-      key: "alpha",
-      name: "Alpha Source",
-      no: 1,
-      status: "enabled",
-      type: "normal",
-      updatedAt: null,
-      validity: "valid",
-      weight: 10,
-    }),
-  } as TResult);
-
-  return {
-    del: vi.fn(async () => undefined),
-    get: vi.fn(async () => null),
-    script: vi.fn(script) as VideoSourceStore["script"],
-    set: vi.fn(async () => undefined),
-  };
+function createVideoSourceStore() {
+  return createFakePgDb({
+    video_sources: [
+      {
+        adult: false,
+        api_url: "https://alpha.test/api.php/provide/vod",
+        key: "alpha",
+        name: "Alpha Source",
+        no: 1,
+        status: "enabled",
+        type: "normal",
+        updated_at: null,
+        validity: "valid",
+        weight: 10,
+      },
+    ],
+  });
 }
 
 function createDetail(overrides: Partial<VideoSourceResource> = {}): VideoSourceResource {
@@ -121,11 +45,15 @@ function createDetail(overrides: Partial<VideoSourceResource> = {}): VideoSource
 
 describe("playback source switch service", () => {
   it("switches the user's progress to the new source and clamps the active episode", async () => {
-    const progressStore = createProgressStore({
-      "user-1:pr": {
-        "beta:80473": JSON.stringify({
+    const progressStore = createFakePgDb({
+      playback_progress: [
+        {
+          user_id: "user-1",
+          source: "beta",
+          resource_id: "80473",
           cover: "https://image.test/old.jpg",
           douban_id: 0,
+          search_index: null,
           original_episodes: 12,
           play_time: 125,
           play_episodes: 2,
@@ -136,15 +64,10 @@ describe("playback source switch service", () => {
           title: "深空彼岸",
           total_time: 2708,
           year: "2026",
-        }),
-      },
+        },
+      ],
     });
-    const cacheStore = {
-      del: vi.fn(async () => undefined),
-      get: vi.fn(async () => null),
-      script: vi.fn(async () => null),
-      set: vi.fn(async () => undefined),
-    } as unknown as DbPort<unknown, string>;
+    const cacheStore = createFakePgDb();
     const detailFetcher = vi.fn(async () => createDetail());
 
     const result = await switchPlaybackSource(
@@ -178,26 +101,33 @@ describe("playback source switch service", () => {
       total_time: 2708,
     });
     expect(result.sources).toHaveLength(3);
-    expect(progressStore.dumpHash("user-1:pr")["alpha:80474"]).toBeDefined();
-    expect(progressStore.dumpHash("user-1:pr")["beta:80473"]).toBeUndefined();
+    expect(progressStore.state.playback_progress).toHaveLength(1);
+    expect(progressStore.state.playback_progress[0]).toMatchObject({
+      source: "alpha",
+      resource_id: "80474",
+    });
   });
 
   it("moves an existing favorite to the switched source", async () => {
-    const progressStore = createProgressStore();
-    const favoriteStore = createHashStore({
-      "user-1:fav": {
-        "beta:80473": JSON.stringify({
+    const progressStore = createFakePgDb();
+    const favoriteStore = createFakePgDb({
+      favorites: [
+        {
+          user_id: "user-1",
+          source: "beta",
+          resource_id: "80473",
           cover: "https://image.test/old.jpg",
           douban_id: 0,
           original_episodes: 12,
+          search_index: null,
           remarks: "更新至12集",
           save_time: 1768535315661,
           search_title: "",
           source_name: "Beta Source",
           title: "深空彼岸",
           year: "2026",
-        }),
-      },
+        },
+      ],
     });
     const detailFetcher = vi.fn(async () => createDetail());
 
@@ -210,7 +140,7 @@ describe("playback source switch service", () => {
         total_time: 2708,
       },
       {
-        cacheStore: createHashStore(),
+        cacheStore: createFakePgDb(),
         detailFetcher,
         favoriteStore,
         progressStore,
@@ -219,10 +149,10 @@ describe("playback source switch service", () => {
       },
     );
 
-    const favorites = favoriteStore.dumpHash("user-1:fav");
-
-    expect(favorites["beta:80473"]).toBeUndefined();
-    expect(JSON.parse(favorites["alpha:80474"])).toMatchObject({
+    expect(favoriteStore.state.favorites).toHaveLength(1);
+    expect(favoriteStore.state.favorites[0]).toMatchObject({
+      source: "alpha",
+      resource_id: "80474",
       cover: "https://image.test/poster.jpg",
       original_episodes: 3,
       source_name: "Alpha Source",

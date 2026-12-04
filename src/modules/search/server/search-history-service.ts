@@ -2,62 +2,44 @@ import { createDbAdapter } from "@/infrastructure/db/db-adapter";
 import type { DbPort } from "@/shared/db/db-port";
 
 const maxSearchHistoryItems = 20;
-const searchHistoryNamespace = "user";
-const lastSearchHistoryIndex = maxSearchHistoryItems - 1;
 
-const listSearchHistoryScript = `
-return redis.call("LRANGE", KEYS[1], 0, tonumber(ARGV[1]))
-`;
+let searchHistoryStore: DbPort | null = null;
+let lastSearchTimestamp = 0;
 
-const addSearchHistoryScript = `
-redis.call("LREM", KEYS[1], 0, ARGV[1])
-redis.call("LPUSH", KEYS[1], ARGV[1])
-redis.call("LTRIM", KEYS[1], 0, tonumber(ARGV[2]))
-return redis.call("LRANGE", KEYS[1], 0, tonumber(ARGV[2]))
-`;
-
-const deleteSearchHistoryScript = `
-redis.call("LREM", KEYS[1], 0, ARGV[1])
-return redis.call("LRANGE", KEYS[1], 0, tonumber(ARGV[2]))
-`;
-
-const clearSearchHistoryScript = `
-redis.call("DEL", KEYS[1])
-return {}
-`;
-
-let searchHistoryStore: DbPort<string, string> | null = null;
+function nextSearchTimestamp() {
+  const current = Date.now();
+  lastSearchTimestamp = current > lastSearchTimestamp ? current : lastSearchTimestamp + 1;
+  return lastSearchTimestamp;
+}
 
 function getSearchHistoryStore() {
-  searchHistoryStore ??= createDbAdapter<string>({ namespace: searchHistoryNamespace });
+  searchHistoryStore ??= createDbAdapter();
 
   return searchHistoryStore;
 }
 
 export function resetSearchHistoryStoreForTest() {
   searchHistoryStore = null;
+  lastSearchTimestamp = 0;
 }
 
-function toSearchHistory(value: unknown): string[] {
-  if (!Array.isArray(value)) {
-    return [];
-  }
-
-  return value.filter((item): item is string => typeof item === "string");
-}
-
-function createSearchHistoryKey(userId: string) {
-  return `${userId}:sh`;
+function mapKeywords(rows: Array<{ keyword?: unknown }>): string[] {
+  return rows
+    .map((row) => (typeof row.keyword === "string" ? row.keyword : ""))
+    .filter((keyword) => keyword.length > 0);
 }
 
 export async function listSearchHistory(userId: string) {
-  const result = await getSearchHistoryStore().script(listSearchHistoryScript, {
-    args: [lastSearchHistoryIndex],
-    keys: [createSearchHistoryKey(userId)],
-    readOnly: true,
-  });
+  const result = await getSearchHistoryStore().query<{ keyword: unknown }>(
+    `SELECT keyword
+     FROM search_histories
+     WHERE user_id = $1
+     ORDER BY searched_at DESC
+     LIMIT $2`,
+    [userId, maxSearchHistoryItems],
+  );
 
-  return toSearchHistory(result);
+  return mapKeywords(result.rows);
 }
 
 export async function addSearchHistory(userId: string, keyword: string) {
@@ -67,33 +49,61 @@ export async function addSearchHistory(userId: string, keyword: string) {
     return listSearchHistory(userId);
   }
 
-  const result = await getSearchHistoryStore().script(addSearchHistoryScript, {
-    args: [normalizedKeyword, lastSearchHistoryIndex],
-    keys: [createSearchHistoryKey(userId)],
-  });
+  const searchedAt = nextSearchTimestamp();
 
-  return toSearchHistory(result);
+  return getSearchHistoryStore().transaction(async (client) => {
+    await client.query(
+      `INSERT INTO search_histories (user_id, keyword, searched_at)
+       VALUES ($1, $2, $3)
+       ON CONFLICT (user_id, keyword) DO UPDATE SET
+         searched_at = EXCLUDED.searched_at`,
+      [userId, normalizedKeyword, searchedAt],
+    );
+
+    await client.query(
+      `DELETE FROM search_histories
+       WHERE user_id = $1
+         AND keyword NOT IN (
+           SELECT keyword
+           FROM search_histories
+           WHERE user_id = $1
+           ORDER BY searched_at DESC
+           LIMIT $2
+         )`,
+      [userId, maxSearchHistoryItems],
+    );
+
+    const result = await client.query<{ keyword: unknown }>(
+      `SELECT keyword
+       FROM search_histories
+       WHERE user_id = $1
+       ORDER BY searched_at DESC
+       LIMIT $2`,
+      [userId, maxSearchHistoryItems],
+    );
+
+    return mapKeywords(result.rows);
+  });
 }
 
 export async function deleteSearchHistory(userId: string, keyword: string) {
   const normalizedKeyword = keyword.trim();
 
   if (normalizedKeyword) {
-    const result = await getSearchHistoryStore().script(deleteSearchHistoryScript, {
-      args: [normalizedKeyword, lastSearchHistoryIndex],
-      keys: [createSearchHistoryKey(userId)],
-    });
-
-    return toSearchHistory(result);
+    await getSearchHistoryStore().query(
+      "DELETE FROM search_histories WHERE user_id = $1 AND keyword = $2",
+      [userId, normalizedKeyword],
+    );
   }
 
   return listSearchHistory(userId);
 }
 
 export async function clearSearchHistory(userId: string) {
-  const result = await getSearchHistoryStore().script(clearSearchHistoryScript, {
-    keys: [createSearchHistoryKey(userId)],
-  });
+  await getSearchHistoryStore().query(
+    "DELETE FROM search_histories WHERE user_id = $1",
+    [userId],
+  );
 
-  return toSearchHistory(result);
+  return [] as string[];
 }

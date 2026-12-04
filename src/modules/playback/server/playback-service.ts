@@ -2,9 +2,7 @@ import {
   getVideoSourceDetail,
   type VideoSourceAdapterOptions,
   type VideoSourceEndpoint,
-  type VideoSourceResource,
 } from "@/integrations/video-sources";
-import { createDbAdapter } from "@/infrastructure/db/db-adapter";
 import {
   createVideoSourceStore,
   getVideoSources,
@@ -12,16 +10,24 @@ import {
   type VideoSourceStore,
 } from "@/modules/admin";
 import { hasFavorite, type FavoriteStore } from "@/modules/favorites/server/favorite-service";
-import type { DbPort } from "@/shared/db/db-port";
 import { createPlaceholderImageUrl } from "@/shared/media/placeholder-image";
 import { createMediaSearchIndex } from "@/shared/media/search-index";
 import type { PlayPageData, VideoSource } from "../domain/playback-page-data";
+import {
+  createPlaybackCacheKey,
+  createPlaybackCacheStore,
+  readPlaybackCacheEntry,
+  savePlaybackCacheEntry,
+  type PlaybackCacheStore,
+} from "./playback-cache";
 import {
   findPlaybackProgressByIndex,
   getOrCreateInitialPlaybackProgress,
   migratePlaybackProgressRecord,
   type PlaybackProgressStore,
 } from "./playback-progress-service";
+
+export type { PlaybackCacheStore } from "./playback-cache";
 
 export type PlaybackPageResult =
   | { status: "ready"; data: PlayPageData }
@@ -45,37 +51,6 @@ export interface PlaybackPageQuery {
 }
 
 const missingPlaybackQueryMessage = "缺少 source 或 id 参数，无法加载播放信息。";
-const playbackCacheTtlSeconds = 60 * 60;
-
-export type PlaybackCacheStore = DbPort<unknown, string>;
-
-interface ThirdPartyDetailCachePayload {
-  total_episodes: number;
-  id: string;
-  idx: string;
-  key: string;
-  cover: string;
-  source: string;
-  title: string;
-  year: string;
-  remarks: string;
-  tag: string;
-  episodes: string[];
-  description: string;
-}
-
-const readPlaybackCacheScript = `
-return redis.call("GET", KEYS[1])
-`;
-
-const savePlaybackCacheScript = `
-redis.call("SET", KEYS[1], ARGV[1], "EX", ARGV[2])
-return 1
-`;
-
-export function createPlaybackCacheStore(): PlaybackCacheStore {
-  return createDbAdapter<unknown>({ namespace: "" });
-}
 
 function readSingleParam(value: string | string[] | undefined) {
   const rawValue = Array.isArray(value) ? value[0] : value;
@@ -88,162 +63,6 @@ function toEndpoint(source: VideoSourceItem): VideoSourceEndpoint {
     key: source.key,
     name: source.name,
   };
-}
-
-function createPlaybackCacheKey(sourceKey: string, id: string) {
-  return `cache:video:${sourceKey}:${id}`;
-}
-
-function normalizeTitleForCacheIndex(title: string) {
-  return title
-    .trim()
-    .toLowerCase()
-    .replace(/[：:]/g, " ")
-    .replace(/\s+/g, "")
-    .replace(/第(一|二|三|四|五|六|七|八|九|十|\d+)(季|部)$/g, "");
-}
-
-function createCacheIndex(resource: VideoSourceResource) {
-  if (resource.doubanId) {
-    return `douban:${resource.doubanId}`;
-  }
-
-  const title = normalizeTitleForCacheIndex(resource.title);
-  const year = resource.year.trim();
-  const tag = resource.typeName?.trim() || resource.className?.trim();
-
-  if (title && year && year !== "unknown") {
-    return `title:${title}:year:${year}`;
-  }
-
-  if (title && tag) {
-    return `title:${title}:type:${tag}`;
-  }
-
-  return `source:${resource.sourceKey}:${resource.id}`;
-}
-
-function createThirdPartyDetailCachePayload(resource: VideoSourceResource): ThirdPartyDetailCachePayload {
-  return {
-    total_episodes: resource.episodes.length,
-    id: resource.id,
-    idx: createCacheIndex(resource),
-    key: resource.sourceKey,
-    cover: resource.posterUrl,
-    source: resource.sourceName,
-    title: resource.title,
-    year: resource.year,
-    remarks: resource.remarks ?? "",
-    tag: resource.typeName ?? resource.className ?? "",
-    episodes: resource.episodes,
-    description: resource.description,
-  };
-}
-
-function isStringArray(value: unknown): value is string[] {
-  return Array.isArray(value) && value.every((item) => typeof item === "string");
-}
-
-function parseDoubanId(idx: string) {
-  if (!idx.startsWith("douban:")) {
-    return undefined;
-  }
-
-  const id = Number(idx.slice("douban:".length));
-  return Number.isFinite(id) ? id : undefined;
-}
-
-function parseDetailCachePayload(value: Record<string, unknown>): ThirdPartyDetailCachePayload | null {
-  if (
-    typeof value.total_episodes !== "number" ||
-    typeof value.id !== "string" ||
-    typeof value.idx !== "string" ||
-    typeof value.key !== "string" ||
-    typeof value.cover !== "string" ||
-    typeof value.source !== "string" ||
-    typeof value.title !== "string" ||
-    typeof value.year !== "string" ||
-    typeof value.remarks !== "string" ||
-    typeof value.tag !== "string" ||
-    typeof value.description !== "string" ||
-    !isStringArray(value.episodes)
-  ) {
-    return null;
-  }
-
-  return {
-    description: value.description,
-    id: value.id,
-    idx: value.idx,
-    key: value.key,
-    cover: value.cover,
-    source: value.source,
-    title: value.title,
-    year: value.year,
-    remarks: value.remarks,
-    tag: value.tag,
-    episodes: value.episodes,
-    total_episodes: value.total_episodes,
-  };
-}
-
-function convertDetailCachePayloadToResource(payload: ThirdPartyDetailCachePayload): VideoSourceResource {
-  return {
-    description: payload.description,
-    doubanId: parseDoubanId(payload.idx),
-    episodes: payload.episodes,
-    id: payload.id,
-    posterUrl: payload.cover,
-    remarks: payload.remarks,
-    sourceKey: payload.key,
-    sourceName: payload.source,
-    title: payload.title,
-    typeName: payload.tag,
-    year: payload.year,
-  };
-}
-
-function parseCachedResource(value: unknown): VideoSourceResource | null {
-  if (typeof value !== "string") {
-    return null;
-  }
-
-  try {
-    const parsed = JSON.parse(value) as unknown;
-
-    if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
-      return null;
-    }
-
-    const payload = parseDetailCachePayload(parsed as Record<string, unknown>);
-    return payload ? convertDetailCachePayloadToResource(payload) : null;
-  } catch {
-    return null;
-  }
-}
-
-async function readCachedResource(cacheStore: PlaybackCacheStore, cacheKey: string) {
-  try {
-    return parseCachedResource(
-      await cacheStore.script(readPlaybackCacheScript, {
-        keys: [cacheKey],
-        readOnly: true,
-      }),
-    );
-  } catch {
-    return null;
-  }
-}
-
-async function saveCachedResource(cacheStore: PlaybackCacheStore, cacheKey: string, resource: VideoSourceResource) {
-  try {
-    await cacheStore.script(savePlaybackCacheScript, {
-      args: [JSON.stringify(createThirdPartyDetailCachePayload(resource)), playbackCacheTtlSeconds],
-      keys: [cacheKey],
-    });
-  } catch {
-    // Playback should still work when cache storage is temporarily unavailable.
-  }
 }
 
 async function findEnabledSource(sourceKey: string, store: VideoSourceStore) {
@@ -331,14 +150,14 @@ async function loadPlaybackResource(
   }
 
   const cacheKey = createPlaybackCacheKey(sourceKey, id);
-  const cachedResource = await readCachedResource(cacheStore, cacheKey);
+  const cachedResource = await readPlaybackCacheEntry(cacheStore, cacheKey);
   const resource = cachedResource ?? await detailFetcher(toEndpoint(source), id, {
     ...(fetcher ? { fetcher } : {}),
     ...(timeoutMs === undefined ? {} : { timeoutMs }),
   });
 
   if (!cachedResource) {
-    await saveCachedResource(cacheStore, cacheKey, resource);
+    await savePlaybackCacheEntry(cacheStore, cacheKey, resource);
   }
 
   if (resource.episodes.length === 0) {

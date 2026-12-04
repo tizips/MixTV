@@ -2,6 +2,7 @@ import { createDbAdapter } from "@/infrastructure/db/db-adapter";
 import { createTrackedThirdPartyFetch } from "@/modules/stats";
 import type { DbPort } from "@/shared/db/db-port";
 import { AdminModuleValidationError } from "./admin-module-error";
+import { normalizeTimestamp } from "./admin-modules-store";
 
 export { AdminModuleValidationError } from "./admin-module-error";
 
@@ -28,7 +29,7 @@ export interface VideoSourceCollection {
   updatedAt: string | null;
 }
 
-export type VideoSourceStore = DbPort<unknown, string>;
+export type VideoSourceStore = DbPort;
 
 export interface VideoSourceValidityCheckResult {
   apiUrl: string;
@@ -45,27 +46,23 @@ export interface VideoSourceValidityCheckOptions {
   store?: VideoSourceStore;
 }
 
-const storeNamespace = "admin";
-const videoSourcesKey = "sources";
+interface VideoSourceRow {
+  key: unknown;
+  name: unknown;
+  api_url: unknown;
+  no: unknown;
+  status: unknown;
+  adult: unknown;
+  type: unknown;
+  weight: unknown;
+  validity: unknown;
+  updated_at: unknown;
+}
 
 const sourceStatuses = new Set<VideoSourceStatus>(["enabled", "disabled"]);
 const sourceTypes = new Set<VideoSourceType>(["normal", "short-drama"]);
 const sourceValidities = new Set<VideoSourceValidity>(["valid", "warning", "invalid"]);
 const batchActions = new Set<VideoSourceBatchAction>(["enable", "disable"]);
-
-const readVideoSourcesScript = `
-return redis.call("HGETALL", KEYS[1])
-`;
-
-const saveVideoSourceScript = `
-redis.call("HSET", KEYS[1], ARGV[1], ARGV[2])
-return 1
-`;
-
-const deleteVideoSourceScript = `
-redis.call("HDEL", KEYS[1], ARGV[1])
-return 1
-`;
 
 const defaultVideoSources: VideoSourceCollection = {
   sources: [],
@@ -80,7 +77,7 @@ interface ConfigVideoSourceInput {
 }
 
 export function createVideoSourceStore(): VideoSourceStore {
-  return createDbAdapter<unknown>({ namespace: storeNamespace });
+  return createDbAdapter();
 }
 
 function now() {
@@ -142,31 +139,6 @@ function isOneOf<T extends string>(value: unknown, values: Set<T>): value is T {
   return typeof value === "string" && values.has(value as T);
 }
 
-function toHashRecord(value: unknown): Record<string, string> {
-  if (value && typeof value === "object" && !Array.isArray(value)) {
-    return Object.fromEntries(
-      Object.entries(value).filter((entry): entry is [string, string] => typeof entry[1] === "string"),
-    );
-  }
-
-  if (!Array.isArray(value)) {
-    return {};
-  }
-
-  const record: Record<string, string> = {};
-
-  for (let index = 0; index < value.length; index += 2) {
-    const key = value[index];
-    const fieldValue = value[index + 1];
-
-    if (typeof key === "string" && typeof fieldValue === "string") {
-      record[key] = fieldValue;
-    }
-  }
-
-  return record;
-}
-
 export async function getVideoSources(store: VideoSourceStore = createVideoSourceStore()) {
   return readStoredVideoSources(store);
 }
@@ -209,23 +181,23 @@ function normalizeVideoSource(input: unknown, fallback?: VideoSourceItem): Video
   };
 }
 
-function parseStoredVideoSources(record: Record<string, string>): VideoSourceItem[] {
-  return Object.entries(record)
-    .map(([key, rawSource]) => {
-      try {
-        const source = normalizeVideoSource(JSON.parse(rawSource));
-
-        if (source.key !== key) {
-          return null;
-        }
-
-        return source;
-      } catch {
-        return null;
-      }
-    })
-    .filter((source): source is VideoSourceItem => source !== null)
-    .sort(compareVideoSources);
+function mapVideoSourceRow(row: VideoSourceRow): VideoSourceItem | null {
+  try {
+    return normalizeVideoSource({
+      key: row.key,
+      name: row.name,
+      apiUrl: row.api_url,
+      no: row.no,
+      status: row.status,
+      adult: Boolean(row.adult),
+      type: row.type,
+      weight: row.weight,
+      validity: row.validity,
+      updatedAt: normalizeTimestamp(row.updated_at),
+    });
+  } catch {
+    return null;
+  }
 }
 
 function compareVideoSources(left: VideoSourceItem, right: VideoSourceItem) {
@@ -358,14 +330,14 @@ function toVideoSourceCollection(sources: VideoSourceItem[]): VideoSourceCollect
 }
 
 async function readStoredVideoSourceItems(store: VideoSourceStore): Promise<VideoSourceItem[]> {
-  return parseStoredVideoSources(
-    toHashRecord(
-      await store.script(readVideoSourcesScript, {
-        keys: [videoSourcesKey],
-        readOnly: true,
-      }),
-    ),
+  const result = await store.query<VideoSourceRow>(
+    "SELECT key, name, api_url, no, status, adult, type, weight, validity, updated_at FROM video_sources ORDER BY no ASC, key ASC",
   );
+
+  return result.rows
+    .map(mapVideoSourceRow)
+    .filter((source): source is VideoSourceItem => source !== null)
+    .sort(compareVideoSources);
 }
 
 async function readStoredVideoSources(store: VideoSourceStore): Promise<VideoSourceCollection> {
@@ -379,17 +351,36 @@ async function readStoredVideoSources(store: VideoSourceStore): Promise<VideoSou
 }
 
 async function saveVideoSourceRecord(source: VideoSourceItem, store: VideoSourceStore) {
-  await store.script(saveVideoSourceScript, {
-    args: [source.key, JSON.stringify(source)],
-    keys: [videoSourcesKey],
-  });
+  await store.query(
+    `INSERT INTO video_sources (key, name, api_url, no, status, adult, type, weight, validity, updated_at)
+     VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)
+     ON CONFLICT (key) DO UPDATE SET
+       name = EXCLUDED.name,
+       api_url = EXCLUDED.api_url,
+       no = EXCLUDED.no,
+       status = EXCLUDED.status,
+       adult = EXCLUDED.adult,
+       type = EXCLUDED.type,
+       weight = EXCLUDED.weight,
+       validity = EXCLUDED.validity,
+       updated_at = EXCLUDED.updated_at`,
+    [
+      source.key,
+      source.name,
+      source.apiUrl,
+      source.no,
+      source.status,
+      source.adult,
+      source.type,
+      source.weight,
+      source.validity,
+      source.updatedAt,
+    ],
+  );
 }
 
 async function deleteVideoSourceRecord(key: string, store: VideoSourceStore) {
-  await store.script(deleteVideoSourceScript, {
-    args: [key],
-    keys: [videoSourcesKey],
-  });
+  await store.query("DELETE FROM video_sources WHERE key = $1", [key]);
 }
 
 export async function createVideoSource(input: unknown, store: VideoSourceStore = createVideoSourceStore()) {

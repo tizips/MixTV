@@ -7,80 +7,32 @@ import {
   getVideoSources,
   syncVideoSourcesFromConfigContent,
   updateVideoSource,
-  type VideoSourceStore,
 } from "@/modules/admin/server/video-source-service";
-
-const createFakeStore = (initial: Record<string, string> = {}): VideoSourceStore => {
-  const hash = new Map(Object.entries(initial));
-
-  return {
-    del: vi.fn(async () => undefined),
-    get: vi.fn(async () => null),
-    script: vi.fn(async <TResult = unknown>(script: string, options = {}) => {
-      const runOptions = options as { args?: unknown[] };
-
-      if (script.includes("HGETALL")) {
-        return Object.fromEntries(hash) as TResult;
-      }
-
-      if (script.includes("HSET")) {
-        const [key, rawSource] = runOptions.args ?? [];
-
-        if (typeof key === "string" && typeof rawSource === "string") {
-          hash.set(key, rawSource);
-        }
-
-        return 1 as TResult;
-      }
-
-      if (script.includes("HDEL")) {
-        const [key] = runOptions.args ?? [];
-
-        if (typeof key === "string") {
-          hash.delete(key);
-        }
-
-        return 1 as TResult;
-      }
-
-      return {} as TResult;
-    }) as VideoSourceStore["script"],
-    set: vi.fn(async () => undefined),
-  };
-};
+import { createFakePgDb } from "../../helpers/fake-pg-db";
 
 describe("video source service", () => {
-  it("reads video sources from the sources redis hash", async () => {
-    const store = createFakeStore();
-
-    await getVideoSources(store);
-
-    expect(store.script).toHaveBeenCalledWith(expect.stringContaining("HGETALL"), {
-      keys: ["sources"],
-      readOnly: true,
-    });
-  });
-
   it("returns no default video sources before any sources are saved", async () => {
-    const store = createFakeStore();
+    const store = createFakePgDb();
 
     await expect(getVideoSources(store)).resolves.toEqual({ sources: [], updatedAt: null });
   });
 
-  it("removes legacy source ids when reading stored video sources", async () => {
-    const store = createFakeStore({
-      legacy: JSON.stringify({
-        adult: false,
-        apiUrl: "https://legacy.test/api",
-        id: "legacy-id",
-        key: "legacy",
-        name: "Legacy Source",
-        status: "enabled",
-        type: "normal",
-        updatedAt: null,
-        validity: "valid",
-        weight: 10,
-      }),
+  it("reads stored video sources without id property", async () => {
+    const store = createFakePgDb({
+      video_sources: [
+        {
+          adult: false,
+          api_url: "https://legacy.test/api",
+          key: "legacy",
+          name: "Legacy Source",
+          no: 1,
+          status: "enabled",
+          type: "normal",
+          updated_at: null,
+          validity: "valid",
+          weight: 10,
+        },
+      ],
     });
 
     const data = await getVideoSources(store);
@@ -90,54 +42,57 @@ describe("video source service", () => {
   });
 
   it("sorts video sources by subscription number first and moves zero numbers last", async () => {
-    const store = createFakeStore({
-      disabled: JSON.stringify({
-        adult: false,
-        apiUrl: "https://disabled.test/api",
-        key: "disabled",
-        name: "Disabled",
-        no: 0,
-        status: "enabled",
-        type: "normal",
-        updatedAt: null,
-        validity: "valid",
-        weight: 1,
-      }),
-      first: JSON.stringify({
-        adult: false,
-        apiUrl: "https://first.test/api",
-        key: "first",
-        name: "First",
-        no: 1,
-        status: "enabled",
-        type: "normal",
-        updatedAt: null,
-        validity: "valid",
-        weight: 99,
-      }),
-      second: JSON.stringify({
-        adult: false,
-        apiUrl: "https://second.test/api",
-        key: "second",
-        name: "Second",
-        no: 2,
-        status: "enabled",
-        type: "normal",
-        updatedAt: null,
-        validity: "valid",
-        weight: 2,
-      }),
-      unnumbered: JSON.stringify({
-        adult: false,
-        apiUrl: "https://unnumbered.test/api",
-        key: "unnumbered",
-        name: "Unnumbered",
-        status: "enabled",
-        type: "normal",
-        updatedAt: null,
-        validity: "valid",
-        weight: 1,
-      }),
+    const store = createFakePgDb({
+      video_sources: [
+        {
+          adult: false,
+          api_url: "https://disabled.test/api",
+          key: "disabled",
+          name: "Disabled",
+          no: 0,
+          status: "enabled",
+          type: "normal",
+          updated_at: null,
+          validity: "valid",
+          weight: 1,
+        },
+        {
+          adult: false,
+          api_url: "https://first.test/api",
+          key: "first",
+          name: "First",
+          no: 1,
+          status: "enabled",
+          type: "normal",
+          updated_at: null,
+          validity: "valid",
+          weight: 99,
+        },
+        {
+          adult: false,
+          api_url: "https://second.test/api",
+          key: "second",
+          name: "Second",
+          no: 2,
+          status: "enabled",
+          type: "normal",
+          updated_at: null,
+          validity: "valid",
+          weight: 2,
+        },
+        {
+          adult: false,
+          api_url: "https://unnumbered.test/api",
+          key: "unnumbered",
+          name: "Unnumbered",
+          no: 0,
+          status: "enabled",
+          type: "normal",
+          updated_at: null,
+          validity: "valid",
+          weight: 1,
+        },
+      ],
     });
 
     const data = await getVideoSources(store);
@@ -145,8 +100,8 @@ describe("video source service", () => {
     expect(data.sources.map((source) => source.key)).toEqual(["first", "second", "disabled", "unnumbered"]);
   });
 
-  it("creates, updates, batch updates, and deletes video sources through redis hash commands", async () => {
-    const store = createFakeStore();
+  it("creates, updates, batch updates, and deletes video sources", async () => {
+    const store = createFakePgDb();
     const created = await createVideoSource(
       {
         adult: false,
@@ -164,18 +119,9 @@ describe("video source service", () => {
     expect(created.key).toBe("new-source");
     expect(created.weight).toBe(99);
     expect(created.validity).toBe("warning");
-    expect(store.set).not.toHaveBeenCalledWith("sources", expect.anything());
-    expect(store.script).toHaveBeenCalledWith(expect.stringContaining("HSET"), {
-      args: [created.key, expect.not.stringContaining('"id"')],
-      keys: ["sources"],
-    });
 
     const updated = await updateVideoSource(created.key, { status: "disabled", weight: 10 }, store);
     expect(updated.sources.find((source) => source.key === created.key)?.status).toBe("disabled");
-    expect(store.script).toHaveBeenCalledWith(expect.stringContaining("HSET"), {
-      args: [created.key, expect.stringContaining('"status":"disabled"')],
-      keys: ["sources"],
-    });
 
     const batched = await batchUpdateVideoSources(
       {
@@ -185,10 +131,6 @@ describe("video source service", () => {
       store,
     );
     expect(batched.sources.find((source) => source.key === created.key)?.status).toBe("enabled");
-    expect(store.script).toHaveBeenCalledWith(expect.stringContaining("HSET"), {
-      args: [created.key, expect.stringContaining('"status":"enabled"')],
-      keys: ["sources"],
-    });
 
     await expect(updateVideoSource(created.key, { key: "renamed-source" }, store)).rejects.toThrow(
       "source key cannot be changed.",
@@ -196,39 +138,37 @@ describe("video source service", () => {
 
     const deleted = await deleteVideoSource(created.key, store);
     expect(deleted.sources.some((source) => source.key === created.key)).toBe(false);
-    expect(store.script).toHaveBeenCalledWith(expect.stringContaining("HDEL"), {
-      args: [created.key],
-      keys: ["sources"],
-    });
     await expect(getVideoSources(store)).resolves.toEqual(deleted);
   });
 
   it("checks every stored video source with one keyword and persists each validity result", async () => {
-    const store = createFakeStore({
-      alpha: JSON.stringify({
-        adult: false,
-        apiUrl: "https://alpha.test/api",
-        key: "alpha",
-        name: "Alpha",
-        no: 1,
-        status: "enabled",
-        type: "normal",
-        updatedAt: null,
-        validity: "warning",
-        weight: 10,
-      }),
-      beta: JSON.stringify({
-        adult: false,
-        apiUrl: "https://beta.test/api",
-        key: "beta",
-        name: "Beta",
-        no: 2,
-        status: "enabled",
-        type: "normal",
-        updatedAt: null,
-        validity: "warning",
-        weight: 10,
-      }),
+    const store = createFakePgDb({
+      video_sources: [
+        {
+          adult: false,
+          api_url: "https://alpha.test/api",
+          key: "alpha",
+          name: "Alpha",
+          no: 1,
+          status: "enabled",
+          type: "normal",
+          updated_at: null,
+          validity: "warning",
+          weight: 10,
+        },
+        {
+          adult: false,
+          api_url: "https://beta.test/api",
+          key: "beta",
+          name: "Beta",
+          no: 2,
+          status: "enabled",
+          type: "normal",
+          updated_at: null,
+          validity: "warning",
+          weight: 10,
+        },
+      ],
     });
     const events: Array<{ key: string; validity: "valid" | "invalid" }> = [];
     const fetcher = vi
@@ -253,42 +193,36 @@ describe("video source service", () => {
     ]);
     expect(checked.sources.find((source) => source.key === "alpha")?.validity).toBe("valid");
     expect(checked.sources.find((source) => source.key === "beta")?.validity).toBe("invalid");
-    expect(store.script).toHaveBeenCalledWith(expect.stringContaining("HSET"), {
-      args: ["alpha", expect.stringContaining('"validity":"valid"')],
-      keys: ["sources"],
-    });
-    expect(store.script).toHaveBeenCalledWith(expect.stringContaining("HSET"), {
-      args: ["beta", expect.stringContaining('"validity":"invalid"')],
-      keys: ["sources"],
-    });
   });
 
   it("deletes invalid video sources when configured to remove failed checks", async () => {
-    const store = createFakeStore({
-      alpha: JSON.stringify({
-        adult: false,
-        apiUrl: "https://alpha.test/api",
-        key: "alpha",
-        name: "Alpha",
-        no: 1,
-        status: "enabled",
-        type: "normal",
-        updatedAt: null,
-        validity: "warning",
-        weight: 10,
-      }),
-      beta: JSON.stringify({
-        adult: false,
-        apiUrl: "https://beta.test/api",
-        key: "beta",
-        name: "Beta",
-        no: 2,
-        status: "enabled",
-        type: "normal",
-        updatedAt: null,
-        validity: "warning",
-        weight: 10,
-      }),
+    const store = createFakePgDb({
+      video_sources: [
+        {
+          adult: false,
+          api_url: "https://alpha.test/api",
+          key: "alpha",
+          name: "Alpha",
+          no: 1,
+          status: "enabled",
+          type: "normal",
+          updated_at: null,
+          validity: "warning",
+          weight: 10,
+        },
+        {
+          adult: false,
+          api_url: "https://beta.test/api",
+          key: "beta",
+          name: "Beta",
+          no: 2,
+          status: "enabled",
+          type: "normal",
+          updated_at: null,
+          validity: "warning",
+          weight: 10,
+        },
+      ],
     });
     const fetcher = vi
       .fn()
@@ -305,42 +239,37 @@ describe("video source service", () => {
     );
 
     expect(checked.sources.map((source) => source.key)).toEqual(["alpha"]);
-    expect(store.script).toHaveBeenCalledWith(expect.stringContaining("HDEL"), {
-      args: ["beta"],
-      keys: ["sources"],
-    });
-    expect(store.script).not.toHaveBeenCalledWith(expect.stringContaining("HSET"), {
-      args: ["beta", expect.anything()],
-      keys: ["sources"],
-    });
+    expect(store.state.video_sources.map((source) => source.key)).toEqual(["alpha"]);
   });
 
   it("syncs config api_site entries into video sources without changing existing source flags", async () => {
-    const store = createFakeStore({
-      alpha: JSON.stringify({
-        adult: true,
-        apiUrl: "https://old.test/api",
-        key: "alpha",
-        name: "Old Alpha",
-        no: 8,
-        status: "disabled",
-        type: "short-drama",
-        updatedAt: "2026-05-14T00:00:00.000Z",
-        validity: "valid",
-        weight: 88,
-      }),
-      removed: JSON.stringify({
-        adult: false,
-        apiUrl: "https://removed.test/api",
-        key: "removed",
-        name: "Removed",
-        no: 9,
-        status: "enabled",
-        type: "normal",
-        updatedAt: "2026-05-14T00:00:00.000Z",
-        validity: "valid",
-        weight: 1,
-      }),
+    const store = createFakePgDb({
+      video_sources: [
+        {
+          adult: true,
+          api_url: "https://old.test/api",
+          key: "alpha",
+          name: "Old Alpha",
+          no: 8,
+          status: "disabled",
+          type: "short-drama",
+          updated_at: "2026-05-14T00:00:00.000Z",
+          validity: "valid",
+          weight: 88,
+        },
+        {
+          adult: false,
+          api_url: "https://removed.test/api",
+          key: "removed",
+          name: "Removed",
+          no: 9,
+          status: "enabled",
+          type: "normal",
+          updated_at: "2026-05-14T00:00:00.000Z",
+          validity: "valid",
+          weight: 1,
+        },
+      ],
     });
 
     const synced = await syncVideoSourcesFromConfigContent(
@@ -385,18 +314,6 @@ describe("video source service", () => {
     expect(synced.sources.find((source) => source.key === "removed")).toMatchObject({
       key: "removed",
       no: 0,
-    });
-    expect(store.script).toHaveBeenCalledWith(expect.stringContaining("HSET"), {
-      args: ["alpha", expect.stringContaining('"apiUrl":"https://new.test/api"')],
-      keys: ["sources"],
-    });
-    expect(store.script).toHaveBeenCalledWith(expect.stringContaining("HSET"), {
-      args: ["beta", expect.stringContaining('"status":"enabled"')],
-      keys: ["sources"],
-    });
-    expect(store.script).toHaveBeenCalledWith(expect.stringContaining("HSET"), {
-      args: ["removed", expect.stringContaining('"no":0')],
-      keys: ["sources"],
     });
   });
 });

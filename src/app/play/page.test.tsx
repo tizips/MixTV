@@ -82,7 +82,7 @@ function createInitialData(): PlayPageData {
 }
 
 describe("PlayPage", () => {
-  const originalStorageType = process.env.STORAGE_TYPE;
+  const originalDatabaseUrl = process.env.DATABASE_URL;
 
   beforeEach(() => {
     authMock.mockReset();
@@ -98,21 +98,19 @@ describe("PlayPage", () => {
     });
     createPlaybackProgressStoreMock.mockReset();
     createPlaybackProgressStoreMock.mockReturnValue({
-      del: vi.fn(),
-      get: vi.fn(),
-      script: vi.fn(),
-      set: vi.fn(),
+      query: vi.fn(),
+      transaction: vi.fn(),
     });
-    process.env.STORAGE_TYPE = "upstash";
+    process.env.DATABASE_URL = "postgresql://postgres:password@localhost:5432/mixtv";
   });
 
   afterEach(() => {
-    if (originalStorageType === undefined) {
-      delete process.env.STORAGE_TYPE;
+    if (originalDatabaseUrl === undefined) {
+      delete process.env.DATABASE_URL;
       return;
     }
 
-    process.env.STORAGE_TYPE = originalStorageType;
+    process.env.DATABASE_URL = originalDatabaseUrl;
   });
 
   it("renders the playback layout sections", () => {
@@ -137,10 +135,8 @@ describe("PlayPage", () => {
 
   it("uses playback history index for source fallback when playback details fail", async () => {
     const progressStore = {
-      del: vi.fn(),
-      get: vi.fn(),
-      script: vi.fn(),
-      set: vi.fn(),
+      query: vi.fn(),
+      transaction: vi.fn(),
     };
     createPlaybackProgressStoreMock.mockReturnValue(progressStore);
     getPlaybackPageDataMock.mockResolvedValue({

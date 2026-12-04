@@ -1,6 +1,7 @@
 import { createDbAdapter } from "@/infrastructure/db/db-adapter";
 import type { DbPort } from "@/shared/db/db-port";
 import { AdminModuleValidationError } from "./admin-module-error";
+import { getAppConfig, saveAppConfig } from "./admin-modules-store";
 
 export type HomepageModuleKey =
   | "carousel"
@@ -18,17 +19,9 @@ export interface HomepageConfig {
   updatedAt: string | null;
 }
 
-export type HomepageModulesStore = DbPort<unknown, string>;
+export type HomepageModulesStore = DbPort;
 
-const storeNamespace = "admin";
-const modulesStoreKey = "modules";
-const readHomepageConfigScript = `
-return redis.call("HGETALL", KEYS[1])
-`;
-const saveHomepageConfigScript = `
-redis.call("HSET", KEYS[1], "welcome-announcement", ARGV[1], "carousel", ARGV[2], "continue-watching", ARGV[3], "coming-soon", ARGV[4], "trending-movies", ARGV[5], "trending-series", ARGV[6], "new-anime", ARGV[7], "trending-variety", ARGV[8], "trending-short-dramas", ARGV[9], "updatedAt", ARGV[10])
-return 1
-`;
+const modulesStoreKey = "homepage_modules";
 
 const homepageKeys: HomepageModuleKey[] = [
   "welcome-announcement",
@@ -48,7 +41,7 @@ export const defaultHomepageConfig: HomepageConfig = {
 };
 
 export function createHomepageModulesStore(): HomepageModulesStore {
-  return createDbAdapter<unknown>({ namespace: storeNamespace });
+  return createDbAdapter();
 }
 
 function now() {
@@ -67,90 +60,37 @@ export function isHomepageModuleKey(value: unknown): value is HomepageModuleKey 
   return typeof value === "string" && homepageKeys.includes(value as HomepageModuleKey);
 }
 
-function toHashRecord(value: unknown): Record<string, string> {
-  if (value && typeof value === "object" && !Array.isArray(value)) {
-    return Object.fromEntries(
-      Object.entries(value).filter((entry): entry is [string, string] => typeof entry[1] === "string"),
-    );
-  }
-
-  if (!Array.isArray(value)) {
-    return {};
-  }
-
-  const record: Record<string, string> = {};
-
-  for (let index = 0; index < value.length; index += 2) {
-    const key = value[index];
-    const fieldValue = value[index + 1];
-
-    if (typeof key === "string" && typeof fieldValue === "string") {
-      record[key] = fieldValue;
-    }
-  }
-
-  return record;
-}
-
-function readHashHomepageConfig(raw: unknown): HomepageConfig | null {
-  const record = toHashRecord(raw);
-
-  if (Object.keys(record).length === 0) {
-    return null;
-  }
-
+function normalizeHomepageConfig(stored: Partial<HomepageConfig> | null): HomepageConfig {
   const modules = { ...defaultHomepageConfig.modules };
+  const rawModules =
+    stored?.modules && typeof stored.modules === "object" && !Array.isArray(stored.modules)
+      ? stored.modules
+      : null;
 
-  for (const key of homepageKeys) {
-    const value = record[key];
-
-    if (value === "true") {
-      modules[key] = true;
-      continue;
-    }
-
-    if (value === "false") {
-      modules[key] = false;
+  if (rawModules) {
+    for (const key of homepageKeys) {
+      if (typeof rawModules[key] === "boolean") {
+        modules[key] = rawModules[key];
+      }
     }
   }
 
   return {
     modules,
-    updatedAt: typeof record.updatedAt === "string" ? record.updatedAt : null,
+    updatedAt: typeof stored?.updatedAt === "string" ? stored.updatedAt : null,
   };
 }
 
 async function persistHomepageConfig(store: HomepageModulesStore, value: HomepageConfig) {
-  await store.script(saveHomepageConfigScript, {
-    args: [
-      String(value.modules["welcome-announcement"]),
-      String(value.modules.carousel),
-      String(value.modules["continue-watching"]),
-      String(value.modules["coming-soon"]),
-      String(value.modules["trending-movies"]),
-      String(value.modules["trending-series"]),
-      String(value.modules["new-anime"]),
-      String(value.modules["trending-variety"]),
-      String(value.modules["trending-short-dramas"]),
-      value.updatedAt,
-    ],
-    keys: [modulesStoreKey],
-  });
-
+  await saveAppConfig(modulesStoreKey, value, value.updatedAt, store);
   return value;
 }
 
 export async function getHomepageConfig(
   store: HomepageModulesStore = createHomepageModulesStore(),
 ): Promise<HomepageConfig> {
-  const stored = readHashHomepageConfig(await store.script<Record<string, string> | string[]>(readHomepageConfigScript, {
-    keys: [modulesStoreKey],
-    readOnly: true,
-  }));
-  return {
-    modules: stored?.modules ?? { ...defaultHomepageConfig.modules },
-    updatedAt: stored?.updatedAt ?? null,
-  };
+  const stored = await getAppConfig<Partial<HomepageConfig>>(modulesStoreKey, store);
+  return normalizeHomepageConfig(stored);
 }
 
 export async function saveHomepageConfig(

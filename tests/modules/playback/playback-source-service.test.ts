@@ -1,104 +1,8 @@
 import { describe, expect, it, vi } from "vitest";
 import type { VideoSourceResource } from "@/integrations/video-sources";
-import type { SiteConfigStore } from "@/modules/admin/server/site-config-service";
-import type { VideoSourceStore } from "@/modules/admin/server/video-source-service";
-import {
-  getPlaybackSources,
-} from "@/modules/playback/server/playback-source-service";
+import { getPlaybackSources } from "@/modules/playback/server/playback-source-service";
 import { createPlaybackSourcesCacheKey } from "@/modules/playback/server/playback-cache";
-import type { DbPort, DbScriptOptions } from "@/shared/db/db-port";
-
-type HashStore = DbPort<unknown, string> & {
-  dumpHash: (key: string) => Record<string, string>;
-};
-
-type ValueStore = DbPort<unknown, string> & {
-  dumpValue: (key: string) => string | null;
-};
-
-function createHashStore(initialValues: Record<string, Record<string, string>> = {}): HashStore {
-  const values = new Map(Object.entries(initialValues).map(([key, record]) => [key, { ...record }]));
-  const script: HashStore["script"] = async <TResult = unknown>(scriptText: string, options: DbScriptOptions<string> = {}) => {
-    const key = options.keys?.[0] ?? "";
-    const field = String(options.args?.[0] ?? "");
-    const value = String(options.args?.[1] ?? "");
-    const hash = values.get(key) ?? {};
-
-    if (scriptText.includes("HGETALL")) {
-      return hash as TResult;
-    }
-
-    if (scriptText.includes("HSET")) {
-      for (let index = 0; index < (options.args ?? []).length - 1; index += 2) {
-        const currentField = options.args?.[index];
-        const currentValue = options.args?.[index + 1];
-
-        if (typeof currentField === "string" && typeof currentValue === "string") {
-          hash[currentField] = currentValue;
-        }
-      }
-      values.set(key, hash);
-      return value as TResult;
-    }
-
-    if (scriptText.includes("HDEL")) {
-      delete hash[field];
-      if (Object.keys(hash).length === 0) {
-        values.delete(key);
-      } else {
-        values.set(key, hash);
-      }
-      return 1 as TResult;
-    }
-
-    if (scriptText.includes("DEL")) {
-      values.delete(key);
-      return 1 as TResult;
-    }
-
-    return null as TResult;
-  };
-
-  return {
-    del: vi.fn(async () => undefined),
-    dumpHash(key) {
-      return { ...(values.get(key) ?? {}) };
-    },
-    get: vi.fn(async () => null),
-    script: vi.fn(script) as HashStore["script"],
-    set: vi.fn(async () => undefined),
-  };
-}
-
-function createValueStore(initialValues: Record<string, unknown> = {}): ValueStore {
-  const values = new Map(Object.entries(initialValues).map(([key, value]) => [key, typeof value === "string" ? value : JSON.stringify(value)]));
-  const script: ValueStore["script"] = async <TResult = unknown>(scriptText: string, options?: DbScriptOptions<string>) => {
-    const key = options?.keys?.[0] ?? "";
-
-    if (scriptText.includes("GET")) {
-      return (values.get(key) ?? null) as TResult;
-    }
-
-    if (scriptText.includes("SET")) {
-      values.set(key, String(options?.args?.[0] ?? ""));
-      return 1 as TResult;
-    }
-
-    return null as TResult;
-  };
-
-  return {
-    del: vi.fn(async (key) => {
-      values.delete(key);
-    }),
-    dumpValue(key) {
-      return values.get(key) ?? null;
-    },
-    get: vi.fn(async () => null),
-    script: vi.fn(script) as ValueStore["script"],
-    set: vi.fn(async () => undefined),
-  };
-}
+import { createFakePgDb } from "../../helpers/fake-pg-db";
 
 function createSourceStore(
   sources: Array<{
@@ -114,43 +18,37 @@ function createSourceStore(
       no: 1,
     },
   ],
-): VideoSourceStore {
-  const script: VideoSourceStore["script"] = async <TResult = unknown>() => Object.fromEntries(
-    sources.map((source) => [source.key, JSON.stringify({
+) {
+  return createFakePgDb({
+    video_sources: sources.map((source) => ({
       adult: false,
-      apiUrl: source.apiUrl,
+      api_url: source.apiUrl,
       key: source.key,
       name: source.name,
       no: source.no,
       status: "enabled",
       type: "normal",
-      updatedAt: null,
+      updated_at: null,
       validity: "valid",
       weight: 10,
-    })]),
-  ) as TResult;
-
-  return {
-    del: vi.fn(async () => undefined),
-    get: vi.fn(async () => null),
-    script: vi.fn(script) as VideoSourceStore["script"],
-    set: vi.fn(async () => undefined),
-  };
+    })),
+  });
 }
 
-function createSiteConfigStore(showAdultContent = false): SiteConfigStore {
-  const script: SiteConfigStore["script"] = async <TResult = unknown>() => ({
-    enableKeywordFilter: "true",
-    enableStreamingSearch: "true",
-    showAdultContent: String(showAdultContent),
-  } as TResult);
-
-  return {
-    del: vi.fn(async () => undefined),
-    get: vi.fn(async () => null),
-    script: vi.fn(script) as SiteConfigStore["script"],
-    set: vi.fn(async () => undefined),
-  };
+function createSiteConfigStore(showAdultContent = false) {
+  return createFakePgDb({
+    app_configs: [
+      {
+        key: "site",
+        value: {
+          enableKeywordFilter: true,
+          enableStreamingSearch: true,
+          showAdultContent,
+        },
+        updated_at: null,
+      },
+    ],
+  });
 }
 
 function createDetail(overrides: Partial<VideoSourceResource> = {}): VideoSourceResource {
@@ -184,20 +82,26 @@ describe("playback source service", () => {
   it("uses cached playback sources by index before loading live data", async () => {
     const siteConfigStore = createSiteConfigStore(false);
     const videoSourceStore = createSourceStore();
-    const cacheStore = createHashStore({
-      [createPlaybackSourcesCacheKey("2026:anime:深空彼岸")]: {
-        alpha: JSON.stringify({
-          id: "80474",
-          key: "alpha",
-          name: "Alpha Source",
-          order: 0,
-          ping: 123,
-          probe_url: "https://alpha.test/api.php/provide/vod",
-          quality: "1080P",
-          source_name: "Alpha Source",
-          total_episodes: 2,
-        }),
-      },
+    const cacheStore = createFakePgDb({
+      playback_sources_cache: [
+        {
+          cache_key: createPlaybackSourcesCacheKey("2026:anime:深空彼岸"),
+          source_key: "alpha",
+          sort_order: 0,
+          payload: {
+            id: "80474",
+            key: "alpha",
+            name: "Alpha Source",
+            order: 0,
+            ping: 123,
+            probe_url: "https://alpha.test/api.php/provide/vod",
+            quality: "1080P",
+            source_name: "Alpha Source",
+            total_episodes: 2,
+          },
+          expires_at: new Date(Date.now() + 3600_000).toISOString(),
+        },
+      ],
     });
     const onStart = vi.fn();
     const onResult = vi.fn();
@@ -217,12 +121,12 @@ describe("playback source service", () => {
       },
     );
 
-    expect(cacheStore.script).toHaveBeenCalledWith(expect.stringContaining("GET"), {
-      keys: [createPlaybackSourcesCacheKey("2026:anime:深空彼岸")],
-      readOnly: true,
-    });
-    expect(siteConfigStore.script).not.toHaveBeenCalled();
-    expect(videoSourceStore.script).not.toHaveBeenCalled();
+    expect(cacheStore.queryMock).toHaveBeenCalledWith(
+      expect.stringContaining("FROM playback_sources_cache"),
+      [createPlaybackSourcesCacheKey("2026:anime:深空彼岸")],
+    );
+    expect(siteConfigStore.queryMock).not.toHaveBeenCalled();
+    expect(videoSourceStore.queryMock).not.toHaveBeenCalled();
     expect(searcher).not.toHaveBeenCalled();
     expect(detailFetcher).not.toHaveBeenCalled();
     expect(onStart).toHaveBeenCalledWith({ total: 1 });
@@ -239,26 +143,42 @@ describe("playback source service", () => {
   });
 
   it("uses cached detail first and skips live source lookup", async () => {
-    const indexStore = createHashStore({
-      "2026:anime:深空彼岸": {
-        alpha: JSON.stringify({ id: "80474", name: "Alpha Source", ping: 87, quality: "1080P" }),
-      },
+    const futureExpiresAt = new Date(Date.now() + 3600_000).toISOString();
+    const indexStore = createFakePgDb({
+      media_search_cache: [
+        {
+          search_index: "2026:anime:深空彼岸",
+          resource_key: "alpha",
+          resource_id: "80474",
+          name: "Alpha Source",
+          quality: "1080P",
+          total_episodes: 0,
+          expires_at: futureExpiresAt,
+        },
+      ],
     });
-    const cacheStore = createValueStore({
-      "cache:video:alpha:80474": JSON.stringify({
-        total_episodes: 2,
-        id: "80474",
-        idx: "",
-        key: "alpha",
-        cover: "https://image.test/poster.jpg",
-        source: "Alpha Source",
-        title: "深空彼岸",
-        year: "2026",
-        remarks: "更新至2集",
-        tag: "动漫",
-        episodes: ["https://media.test/1.m3u8", "https://media.test/2.m3u8"],
-        description: "detail",
-      }),
+    const cacheStore = createFakePgDb({
+      playback_detail_cache: [
+        {
+          source_key: "alpha",
+          resource_id: "80474",
+          payload: {
+            total_episodes: 2,
+            id: "80474",
+            idx: "",
+            key: "alpha",
+            cover: "https://image.test/poster.jpg",
+            source: "Alpha Source",
+            title: "深空彼岸",
+            year: "2026",
+            remarks: "更新至2集",
+            tag: "动漫",
+            episodes: ["https://media.test/1.m3u8", "https://media.test/2.m3u8"],
+            description: "detail",
+          },
+          expires_at: futureExpiresAt,
+        },
+      ],
     });
     const searcher = vi.fn();
     const detailFetcher = vi.fn();
@@ -271,6 +191,7 @@ describe("playback source service", () => {
         detailFetcher,
         indexCacheStore: indexStore,
         onResult,
+        qualityProber: vi.fn(async () => undefined),
         searcher,
         siteConfigStore: createSiteConfigStore(false),
         videoSourceStore: createSourceStore(),
@@ -292,18 +213,20 @@ describe("playback source service", () => {
   });
 
   it("uses cached source search entries with episode counts before loading live details", async () => {
-    const indexStore = createHashStore({
-      "2026:anime:深空彼岸": {
-        alpha: JSON.stringify({
-          id: "80474",
+    const indexStore = createFakePgDb({
+      media_search_cache: [
+        {
+          search_index: "2026:anime:深空彼岸",
+          resource_key: "alpha",
+          resource_id: "80474",
           name: "Alpha Source",
-          ping: 88,
           quality: "1080P",
           total_episodes: 2,
-        }),
-      },
+          expires_at: new Date(Date.now() + 3600_000).toISOString(),
+        },
+      ],
     });
-    const cacheStore = createValueStore();
+    const cacheStore = createFakePgDb();
     const searcher = vi.fn();
     const detailFetcher = vi.fn();
     const onResult = vi.fn();
@@ -315,6 +238,7 @@ describe("playback source service", () => {
         detailFetcher,
         indexCacheStore: indexStore,
         onResult,
+        qualityProber: vi.fn(async () => undefined),
         searcher,
         siteConfigStore: createSiteConfigStore(false),
         videoSourceStore: createSourceStore(),
@@ -336,12 +260,30 @@ describe("playback source service", () => {
   });
 
   it("removes a source from both caches when third-party lookup misses", async () => {
-    const indexStore = createHashStore({
-      "2026:anime:深空彼岸": {
-        alpha: JSON.stringify({ id: "80474", name: "Alpha Source", ping: 91, quality: "1080P" }),
-      },
+    const futureExpiresAt = new Date(Date.now() + 3600_000).toISOString();
+    const indexStore = createFakePgDb({
+      media_search_cache: [
+        {
+          search_index: "2026:anime:深空彼岸",
+          resource_key: "alpha",
+          resource_id: "80474",
+          name: "Alpha Source",
+          quality: "1080P",
+          total_episodes: 0,
+          expires_at: futureExpiresAt,
+        },
+      ],
     });
-    const cacheStore = createValueStore();
+    const cacheStore = createFakePgDb({
+      playback_detail_cache: [
+        {
+          source_key: "alpha",
+          resource_id: "80474",
+          payload: { invalid: true },
+          expires_at: futureExpiresAt,
+        },
+      ],
+    });
     const detailFetcher = vi.fn(async () => {
       throw new Error("Video source detail response is empty.");
     });
@@ -358,17 +300,25 @@ describe("playback source service", () => {
     );
 
     expect(summary).toEqual({ completed: 0, total: 1 });
-    expect(indexStore.dumpHash("2026:anime:深空彼岸")).toEqual({});
-    expect(cacheStore.del).toHaveBeenCalledWith("cache:video:alpha:80474");
+    expect(indexStore.state.media_search_cache).toEqual([]);
+    expect(cacheStore.state.playback_detail_cache).toEqual([]);
   });
 
   it("does not expose server-side ping when cached source entries still need live detail lookup", async () => {
-    const indexStore = createHashStore({
-      "2026:anime:深空彼岸": {
-        alpha: JSON.stringify({ id: "80474", name: "Alpha Source", ping: 12, quality: "1080P" }),
-      },
+    const indexStore = createFakePgDb({
+      media_search_cache: [
+        {
+          search_index: "2026:anime:深空彼岸",
+          resource_key: "alpha",
+          resource_id: "80474",
+          name: "Alpha Source",
+          quality: "1080P",
+          total_episodes: 0,
+          expires_at: new Date(Date.now() + 3600_000).toISOString(),
+        },
+      ],
     });
-    const cacheStore = createValueStore();
+    const cacheStore = createFakePgDb();
     const detailFetcher = vi.fn(async () => createDetail());
     const onResult = vi.fn();
 
@@ -379,6 +329,7 @@ describe("playback source service", () => {
         detailFetcher,
         indexCacheStore: indexStore,
         onResult,
+        qualityProber: vi.fn(async () => undefined),
         siteConfigStore: createSiteConfigStore(false),
         videoSourceStore: createSourceStore(),
       },
@@ -391,8 +342,8 @@ describe("playback source service", () => {
   });
 
   it("falls back to live source search when the index cache is missing", async () => {
-    const indexStore = createHashStore();
-    const cacheStore = createValueStore();
+    const indexStore = createFakePgDb();
+    const cacheStore = createFakePgDb();
     const searcher = vi.fn(async () => [
       createDetail({
         id: "wrong-80474",
@@ -410,6 +361,7 @@ describe("playback source service", () => {
         detailFetcher,
         indexCacheStore: indexStore,
         onResult,
+        qualityProber: vi.fn(async () => undefined),
         searcher,
         siteConfigStore: createSiteConfigStore(false),
         videoSourceStore: createSourceStore(),
@@ -429,15 +381,21 @@ describe("playback source service", () => {
     );
     expect(onResult.mock.calls[0]?.[0]).not.toHaveProperty("ping");
     expect(onResult.mock.calls[0]?.[0]).toHaveProperty("probe_url", "https://alpha.test/api.php/provide/vod");
-    expect(cacheStore.dumpValue("cache:video:alpha:80474")).toContain('"id":"80474"');
-    expect(indexStore.dumpHash("2026:anime:深空彼岸").alpha).not.toContain('"ping"');
-    expect(indexStore.dumpHash("2026:anime:深空彼岸").alpha).not.toContain('"probe_url"');
+    expect(cacheStore.state.playback_detail_cache[0]).toMatchObject({
+      source_key: "alpha",
+      resource_id: "80474",
+    });
+    expect(indexStore.state.media_search_cache[0]).toMatchObject({
+      search_index: "2026:anime:深空彼岸",
+      resource_key: "alpha",
+      resource_id: "80474",
+    });
     expect(summary).toEqual({ completed: 1, total: 1 });
   });
 
   it("loads live playback sources three at a time", async () => {
-    const indexStore = createHashStore();
-    const cacheStore = createValueStore();
+    const indexStore = createFakePgDb();
+    const cacheStore = createFakePgDb();
     const sources = [
       { apiUrl: "https://alpha.test/api.php/provide/vod", key: "alpha", name: "Alpha Source", no: 1 },
       { apiUrl: "https://beta.test/api.php/provide/vod", key: "beta", name: "Beta Source", no: 2 },
@@ -476,6 +434,7 @@ describe("playback source service", () => {
         cacheStore,
         detailFetcher,
         indexCacheStore: indexStore,
+        qualityProber: vi.fn(async () => undefined),
         searcher,
         siteConfigStore: createSiteConfigStore(false),
         videoSourceStore: createSourceStore(sources),
@@ -498,5 +457,45 @@ describe("playback source service", () => {
     }
 
     await expect(summaryPromise).resolves.toEqual({ completed: 4, total: 4 });
+  });
+
+  it("probes episode m3u8 quality when metadata only has vague or missing quality", async () => {
+    const indexStore = createFakePgDb();
+    const cacheStore = createFakePgDb();
+    const searcher = vi.fn(async () => [
+      createDetail({ quality: "HD" }),
+    ]);
+    const detailFetcher = vi.fn(async () =>
+      createDetail({ quality: "HD" }),
+    );
+    const qualityProber = vi.fn(async () => "1080P");
+    const onResult = vi.fn();
+
+    const summary = await getPlaybackSources(
+      { index: "2026:anime:深空彼岸", keyword: "深空彼岸" },
+      {
+        cacheStore,
+        detailFetcher,
+        indexCacheStore: indexStore,
+        onResult,
+        qualityProber,
+        searcher,
+        siteConfigStore: createSiteConfigStore(false),
+        videoSourceStore: createSourceStore(),
+      },
+    );
+
+    expect(qualityProber).toHaveBeenCalledWith("https://media.test/1.m3u8");
+    expect(onResult).toHaveBeenCalledWith(
+      expect.objectContaining({
+        key: "alpha",
+        quality: "1080P",
+      }),
+    );
+    expect(indexStore.state.media_search_cache[0]).toMatchObject({
+      resource_key: "alpha",
+      quality: "1080P",
+    });
+    expect(summary).toEqual({ completed: 1, total: 1 });
   });
 });

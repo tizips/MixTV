@@ -64,7 +64,7 @@ export interface InitialPlaybackProgressOptions {
   userId: string;
 }
 
-export type PlaybackProgressStore = DbPort<unknown, string>;
+export type PlaybackProgressStore = DbPort;
 
 export class PlaybackProgressValidationError extends Error {
   constructor(message: string) {
@@ -73,62 +73,88 @@ export class PlaybackProgressValidationError extends Error {
   }
 }
 
-const playbackProgressNamespace = "user";
+export interface PlaybackProgressRow {
+  user_id: unknown;
+  source: unknown;
+  resource_id: unknown;
+  cover: unknown;
+  douban_id: unknown;
+  search_index: unknown;
+  original_episodes: unknown;
+  play_time: unknown;
+  play_episodes: unknown;
+  remarks: unknown;
+  save_time: unknown;
+  search_title: unknown;
+  source_name: unknown;
+  title: unknown;
+  total_time: unknown;
+  year: unknown;
+}
+
 const progressFieldDelimiter = ":";
 
-const readProgressScript = `
-return redis.call("HGET", KEYS[1], ARGV[1])
-`;
-
-const readAllProgressScript = `
-return redis.call("HGETALL", KEYS[1])
-`;
-
-const saveProgressScript = `
-redis.call("HSET", KEYS[1], ARGV[1], ARGV[2])
-return ARGV[2]
-`;
-
-const deleteProgressScript = `
-redis.call("HDEL", KEYS[1], ARGV[1])
-return 1
-`;
-
 export function createPlaybackProgressStore(): PlaybackProgressStore {
-  return createDbAdapter<unknown>({ namespace: playbackProgressNamespace });
+  return createDbAdapter();
 }
 
 export function createPlaybackProgressField(source: string, id: string) {
   return `${source.trim()}${progressFieldDelimiter}${id.trim()}`;
 }
 
-function createUserPlaybackProgressHashKey(userId: string) {
-  return `${userId}:pr`;
+function readInt(value: unknown): number | null {
+  const num = typeof value === "number" ? value : Number(value);
+  return Number.isFinite(num) ? Math.trunc(num) : null;
 }
 
-function toHashRecord(value: unknown) {
-  if (value && typeof value === "object" && !Array.isArray(value)) {
-    return Object.fromEntries(
-      Object.entries(value).filter((entry): entry is [string, string] => typeof entry[1] === "string"),
-    );
+export function mapPlaybackProgressRow(row: PlaybackProgressRow): PlaybackProgressRecord | null {
+  const source = typeof row.source === "string" ? row.source : "";
+  const id = typeof row.resource_id === "string" ? row.resource_id : "";
+  const doubanId = readInt(row.douban_id);
+  const originalEpisodes = readInt(row.original_episodes);
+  const playTime = readInt(row.play_time);
+  const playEpisodes = readInt(row.play_episodes);
+  const saveTime = readInt(row.save_time);
+  const totalTime = readInt(row.total_time);
+
+  if (
+    !source ||
+    !id ||
+    typeof row.cover !== "string" ||
+    doubanId === null ||
+    originalEpisodes === null ||
+    playTime === null ||
+    playEpisodes === null ||
+    typeof row.remarks !== "string" ||
+    saveTime === null ||
+    typeof row.search_title !== "string" ||
+    typeof row.source_name !== "string" ||
+    typeof row.title !== "string" ||
+    totalTime === null ||
+    typeof row.year !== "string"
+  ) {
+    return null;
   }
 
-  if (!Array.isArray(value)) {
-    return {};
-  }
-
-  const record: Record<string, string> = {};
-
-  for (let index = 0; index < value.length; index += 2) {
-    const key = value[index];
-    const fieldValue = value[index + 1];
-
-    if (typeof key === "string" && typeof fieldValue === "string") {
-      record[key] = fieldValue;
-    }
-  }
-
-  return record;
+  return {
+    id,
+    source,
+    cover: row.cover,
+    douban_id: doubanId,
+    ...(typeof row.search_index === "string" && row.search_index
+      ? { index: row.search_index }
+      : {}),
+    original_episodes: originalEpisodes,
+    play_time: playTime,
+    play_episodes: playEpisodes,
+    remarks: row.remarks,
+    save_time: saveTime,
+    search_title: row.search_title,
+    source_name: row.source_name,
+    title: row.title,
+    total_time: totalTime,
+    year: row.year,
+  };
 }
 
 function readRequiredString(value: unknown, name: string) {
@@ -217,58 +243,6 @@ function createStoredPlaybackProgressRecord({
   };
 }
 
-function parseStoredPlaybackProgress(
-  rawProgress: unknown,
-): { needsMigration: boolean; record: StoredPlaybackProgressRecord | null } {
-  if (typeof rawProgress !== "string") {
-    return { needsMigration: false, record: null };
-  }
-
-  try {
-    const parsed = JSON.parse(rawProgress) as unknown;
-
-    if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
-      return { needsMigration: false, record: null };
-    }
-
-    const progress = parsed as Partial<StoredPlaybackProgressRecord>;
-    const legacyIndex = parsed as Partial<{ index: number }>;
-    const storedIndex = parsed as Partial<{ index: string }>;
-    const hasPlayEpisodes = typeof progress.play_episodes === "number";
-    const playEpisodes = hasPlayEpisodes ? progress.play_episodes : legacyIndex.index;
-    const needsMigration = !hasPlayEpisodes && typeof legacyIndex.index === "number";
-
-    if (
-      typeof progress.cover !== "string" ||
-      typeof progress.douban_id !== "number" ||
-      (progress.index !== undefined && typeof progress.index !== "string" && typeof progress.index !== "number") ||
-      typeof progress.original_episodes !== "number" ||
-      typeof progress.play_time !== "number" ||
-      typeof playEpisodes !== "number" ||
-      typeof progress.remarks !== "string" ||
-      typeof progress.save_time !== "number" ||
-      typeof progress.search_title !== "string" ||
-      typeof progress.source_name !== "string" ||
-      typeof progress.title !== "string" ||
-      typeof progress.total_time !== "number" ||
-      typeof progress.year !== "string"
-    ) {
-      return { needsMigration: false, record: null };
-    }
-
-    return {
-      needsMigration,
-      record: {
-        ...progress,
-        index: typeof storedIndex.index === "string" ? storedIndex.index : undefined,
-        play_episodes: playEpisodes,
-      } as StoredPlaybackProgressRecord,
-    };
-  } catch {
-    return { needsMigration: false, record: null };
-  }
-}
-
 async function findSource(sourceKey: string, videoSourceStore: VideoSourceStore) {
   const collection = await getVideoSources(videoSourceStore);
   const source = collection.sources.find((item) => item.key === sourceKey && item.status === "enabled");
@@ -285,52 +259,80 @@ async function findSource(sourceKey: string, videoSourceStore: VideoSourceStore)
 }
 
 async function readStoredProgress({
-  field,
+  id,
+  source,
   store,
   userId,
 }: {
-  field: string;
+  id: string;
+  source: string;
   store: PlaybackProgressStore;
   userId: string;
-}) {
-  const parsed = parseStoredPlaybackProgress(
-    await store.script(readProgressScript, {
-      args: [field],
-      keys: [createUserPlaybackProgressHashKey(userId)],
-      readOnly: true,
-    }),
+}): Promise<PlaybackProgressRecord | null> {
+  const result = await store.query<PlaybackProgressRow>(
+    `SELECT user_id, source, resource_id, cover, douban_id, search_index, original_episodes,
+            play_time, play_episodes, remarks, save_time, search_title, source_name, title, total_time, year
+     FROM playback_progress
+     WHERE user_id = $1 AND source = $2 AND resource_id = $3
+     LIMIT 1`,
+    [userId, source, id],
   );
 
-  if (parsed.record && parsed.needsMigration) {
-    await saveStoredProgress({ field, record: parsed.record, store, userId });
-  }
-
-  return parsed.record;
+  const row = result.rows[0];
+  return row ? mapPlaybackProgressRow(row) : null;
 }
 
 async function saveStoredProgress({
-  field,
+  id,
   record,
+  source,
   store,
   userId,
 }: {
-  field: string;
+  id: string;
   record: StoredPlaybackProgressRecord;
+  source: string;
   store: PlaybackProgressStore;
   userId: string;
 }) {
-  await store.script(saveProgressScript, {
-    args: [field, JSON.stringify(record)],
-    keys: [createUserPlaybackProgressHashKey(userId)],
-  });
-}
-
-async function readAllStoredProgress(userId: string, store: PlaybackProgressStore) {
-  return toHashRecord(
-    await store.script(readAllProgressScript, {
-      keys: [createUserPlaybackProgressHashKey(userId)],
-      readOnly: true,
-    }),
+  await store.query(
+    `INSERT INTO playback_progress (
+       user_id, source, resource_id, cover, douban_id, search_index, original_episodes,
+       play_time, play_episodes, remarks, save_time, search_title, source_name, title, total_time, year
+     )
+     VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16)
+     ON CONFLICT (user_id, source, resource_id) DO UPDATE SET
+       cover = EXCLUDED.cover,
+       douban_id = EXCLUDED.douban_id,
+       search_index = EXCLUDED.search_index,
+       original_episodes = EXCLUDED.original_episodes,
+       play_time = EXCLUDED.play_time,
+       play_episodes = EXCLUDED.play_episodes,
+       remarks = EXCLUDED.remarks,
+       save_time = EXCLUDED.save_time,
+       search_title = EXCLUDED.search_title,
+       source_name = EXCLUDED.source_name,
+       title = EXCLUDED.title,
+       total_time = EXCLUDED.total_time,
+       year = EXCLUDED.year`,
+    [
+      userId,
+      source,
+      id,
+      record.cover,
+      record.douban_id,
+      record.index ?? null,
+      record.original_episodes,
+      record.play_time,
+      record.play_episodes,
+      record.remarks,
+      record.save_time,
+      record.search_title,
+      record.source_name,
+      record.title,
+      record.total_time,
+      record.year,
+    ],
   );
 }
 
@@ -343,7 +345,6 @@ export async function savePlaybackProgress(input: SavePlaybackProgressInput, opt
     ...(options.fetcher ? { fetcher: options.fetcher } : {}),
     ...(options.timeoutMs === undefined ? {} : { timeoutMs: options.timeoutMs }),
   });
-  const field = createPlaybackProgressField(normalizedInput.source, normalizedInput.id);
   const record = createStoredPlaybackProgressRecord({
     detail,
     playEpisodes: normalizedInput.play_episodes,
@@ -352,7 +353,13 @@ export async function savePlaybackProgress(input: SavePlaybackProgressInput, opt
     totalTime: normalizedInput.total_time,
   });
 
-  await saveStoredProgress({ field, record, store, userId: options.userId });
+  await saveStoredProgress({
+    id: normalizedInput.id,
+    record,
+    source: normalizedInput.source,
+    store,
+    userId: options.userId,
+  });
 
   return {
     id: normalizedInput.id,
@@ -390,15 +397,10 @@ export async function getOrCreateInitialPlaybackProgress(
   const source = readRequiredString(input.source, "source");
   const id = readRequiredString(input.id, "id");
   const store = options.store ?? createPlaybackProgressStore();
-  const field = createPlaybackProgressField(source, id);
-  const existing = await readStoredProgress({ field, store, userId: options.userId });
+  const existing = await readStoredProgress({ id, source, store, userId: options.userId });
 
   if (existing) {
-    return {
-      id,
-      source,
-      ...existing,
-    };
+    return existing;
   }
 
   const record = createStoredPlaybackProgressRecord({
@@ -409,7 +411,7 @@ export async function getOrCreateInitialPlaybackProgress(
     totalTime: 0,
   });
 
-  await saveStoredProgress({ field, record, store, userId: options.userId });
+  await saveStoredProgress({ id, record, source, store, userId: options.userId });
 
   return {
     id,
@@ -424,30 +426,25 @@ export async function findPlaybackProgressByIndex(
   { store = createPlaybackProgressStore() }: { store?: PlaybackProgressStore } = {},
 ) {
   const normalizedIndex = readRequiredString(index, "index");
-  const records = await readAllStoredProgress(userId, store);
+  const result = await store.query<PlaybackProgressRow>(
+    `SELECT user_id, source, resource_id, cover, douban_id, search_index, original_episodes,
+            play_time, play_episodes, remarks, save_time, search_title, source_name, title, total_time, year
+     FROM playback_progress
+     WHERE user_id = $1 AND search_index = $2
+     ORDER BY save_time DESC
+     LIMIT 1`,
+    [userId, normalizedIndex],
+  );
+
   let found: PlaybackProgressRecord | null = null;
 
-  for (const [field, rawProgress] of Object.entries(records)) {
-    const delimiterIndex = field.indexOf(":");
-
-    if (delimiterIndex <= 0 || delimiterIndex === field.length - 1) {
+  for (const row of result.rows) {
+    const mapped = mapPlaybackProgressRow(row);
+    if (!mapped || mapped.index !== normalizedIndex) {
       continue;
     }
-
-    const parsed = parseStoredPlaybackProgress(rawProgress);
-
-    if (!parsed.record || parsed.record.index !== normalizedIndex) {
-      continue;
-    }
-
-    const currentRecord: PlaybackProgressRecord = {
-      id: field.slice(delimiterIndex + 1),
-      source: field.slice(0, delimiterIndex),
-      ...parsed.record,
-    };
-
-    if (!found || currentRecord.save_time >= found.save_time) {
-      found = currentRecord;
+    if (!found || mapped.save_time >= found.save_time) {
+      found = mapped;
     }
   }
 
@@ -461,10 +458,9 @@ export async function deletePlaybackProgress(
 ) {
   const source = readRequiredString(input.source, "source");
   const id = readRequiredString(input.id, "id");
-  const field = createPlaybackProgressField(source, id);
 
-  await store.script(deleteProgressScript, {
-    args: [field],
-    keys: [createUserPlaybackProgressHashKey(userId)],
-  });
+  await store.query(
+    "DELETE FROM playback_progress WHERE user_id = $1 AND source = $2 AND resource_id = $3",
+    [userId, source, id],
+  );
 }

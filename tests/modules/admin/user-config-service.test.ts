@@ -1,13 +1,7 @@
 import { describe, expect, it, vi } from "vitest";
+import { createFakePgDb } from "../../helpers/fake-pg-db";
 
-const createDbAdapterMock = vi.hoisted(() =>
-  vi.fn(() => ({
-    del: vi.fn(async () => undefined),
-    get: vi.fn(async () => null),
-    script: vi.fn(async <TResult = unknown>() => ({} as TResult)),
-    set: vi.fn(async () => undefined),
-  })),
-);
+const createDbAdapterMock = vi.hoisted(() => vi.fn(() => createFakePgDb()));
 
 vi.mock("@/infrastructure/db/db-adapter", () => ({
   createDbAdapter: createDbAdapterMock,
@@ -21,69 +15,25 @@ import {
   updateUser,
   updateUserPassword,
   verifyUserPassword,
-  type UserConfigStore,
 } from "@/modules/admin/server/user-config-service";
 
-const createFakeStore = (initial: Record<string, string> = {}): UserConfigStore => {
-  const hash = new Map(Object.entries(initial));
-
-  return {
-    del: vi.fn(async () => undefined),
-    get: vi.fn(async () => null),
-    script: vi.fn(async <TResult = unknown>(script: string, options = {}) => {
-      const runOptions = options as { args?: unknown[] };
-
-      if (script.includes("HGETALL")) {
-        return Object.fromEntries(hash) as TResult;
-      }
-
-      if (script.includes("HSET")) {
-        const [id, rawUser] = runOptions.args ?? [];
-
-        if (typeof id === "string" && typeof rawUser === "string") {
-          hash.set(id, rawUser);
-        }
-
-        return 1 as TResult;
-      }
-
-      if (script.includes("HDEL")) {
-        const [username] = runOptions.args ?? [];
-
-        if (typeof username === "string") {
-          hash.delete(username);
-        }
-
-        return 1 as TResult;
-      }
-
-      return {} as TResult;
-    }) as UserConfigStore["script"],
-    set: vi.fn(async () => undefined),
-  };
-};
-
 describe("user config service", () => {
-  it("creates the user config store with the admin namespace", () => {
+  it("creates the user config store via db adapter", () => {
     createUserConfigStore();
 
-    expect(createDbAdapterMock).toHaveBeenCalledWith({ namespace: "admin" });
+    expect(createDbAdapterMock).toHaveBeenCalledTimes(1);
   });
 
-  it("returns an empty collection when the redis hash is empty", async () => {
-    const store = createFakeStore();
+  it("returns an empty collection when the users table is empty", async () => {
+    const store = createFakePgDb();
 
     await expect(getUsers(store)).resolves.toEqual({
       updatedAt: null,
       users: [],
     });
-    expect(store.script).toHaveBeenCalledWith(expect.stringContaining("HGETALL"), {
-      keys: ["users"],
-      readOnly: true,
-    });
   });
 
-  it("reads users from redis hash JSON values", async () => {
+  it("reads users from the users table", async () => {
     const user = {
       username: "charlie",
       role: "user",
@@ -91,7 +41,18 @@ describe("user config service", () => {
       createdAt: "2026-05-14T01:00:00.000Z",
       updatedAt: null,
     };
-    const store = createFakeStore({ [user.username]: JSON.stringify(user) });
+    const store = createFakePgDb({
+      users: [
+        {
+          username: user.username,
+          role: user.role,
+          status: user.status,
+          password_hash: null,
+          created_at: user.createdAt,
+          updated_at: user.updatedAt,
+        },
+      ],
+    });
 
     await expect(getUsers(store)).resolves.toEqual({
       updatedAt: user.createdAt,
@@ -99,8 +60,8 @@ describe("user config service", () => {
     });
   });
 
-  it("creates, updates, and deletes users through redis hash commands", async () => {
-    const store = createFakeStore();
+  it("creates, updates, and deletes users in PostgreSQL", async () => {
+    const store = createFakePgDb();
     const created = await createUser(
       {
         password: "Secret@123",
@@ -113,38 +74,20 @@ describe("user config service", () => {
 
     expect(created.username).toBe("dave");
     expect(created).not.toHaveProperty("id");
-    expect(store.set).not.toHaveBeenCalledWith("users", expect.anything());
-    expect(store.script).toHaveBeenCalledWith(expect.stringContaining("HSET"), {
-      args: [created.username, expect.not.stringContaining('"id"')],
-      keys: ["users"],
-    });
-    expect(store.script).toHaveBeenCalledWith(expect.stringContaining("HSET"), {
-      args: [created.username, expect.stringContaining('"passwordHash"')],
-      keys: ["users"],
-    });
-    expect(store.script).toHaveBeenCalledWith(expect.stringContaining("HSET"), {
-      args: [created.username, expect.not.stringContaining('"password"')],
-      keys: ["users"],
-    });
-    expect(store.script).toHaveBeenCalledWith(expect.stringContaining("HSET"), {
-      args: [created.username, expect.not.stringContaining("secret")],
-      keys: ["users"],
-    });
+    expect(created).not.toHaveProperty("passwordHash");
+    expect(store.state.users[0]?.password_hash).toEqual(expect.stringContaining("pbkdf2-sha256$"));
+    expect(String(store.state.users[0]?.password_hash)).not.toContain("Secret@123");
 
     const updated = await updateUser(created.username, [{ role: "owner" }], store);
     expect(updated.users.find((user) => user.username === created.username)?.role).toBe("owner");
 
     const deleted = await deleteUser(created.username, store);
     expect(deleted.users.some((user) => user.username === created.username)).toBe(false);
-    expect(store.script).toHaveBeenCalledWith(expect.stringContaining("HDEL"), {
-      args: [created.username],
-      keys: ["users"],
-    });
     await expect(getUsers(store)).resolves.toEqual(deleted);
   });
 
   it("updates only keys supplied in user patch arrays", async () => {
-    const store = createFakeStore();
+    const store = createFakePgDb();
     await createUser(
       {
         password: "Oldsecret#1",
@@ -184,7 +127,7 @@ describe("user config service", () => {
             status: "active",
             username: " admin ",
           },
-          createFakeStore(),
+          createFakePgDb(),
         ),
       ).rejects.toThrow("username conflicts with the configured admin user.");
     } finally {
@@ -193,7 +136,7 @@ describe("user config service", () => {
   });
 
   it("updates a user's password without exposing it in the response", async () => {
-    const store = createFakeStore();
+    const store = createFakePgDb();
     await createUser(
       {
         password: "Oldsecret@1",
@@ -211,22 +154,11 @@ describe("user config service", () => {
     expect(updatedUser).toBeDefined();
     expect(updatedUser).not.toHaveProperty("password");
     expect(updatedUser?.updatedAt).toEqual(expect.any(String));
-    expect(store.script).toHaveBeenCalledWith(expect.stringContaining("HSET"), {
-      args: ["erin", expect.stringContaining('"passwordHash"')],
-      keys: ["users"],
-    });
-    expect(store.script).toHaveBeenCalledWith(expect.stringContaining("HSET"), {
-      args: ["erin", expect.not.stringContaining('"password"')],
-      keys: ["users"],
-    });
-    expect(store.script).toHaveBeenCalledWith(expect.stringContaining("HSET"), {
-      args: ["erin", expect.not.stringContaining("Newsecret@1")],
-      keys: ["users"],
-    });
+    await expect(verifyUserPassword("erin", "Newsecret@1", store)).resolves.toBe(true);
   });
 
   it("verifies stored password hashes without requiring plaintext storage", async () => {
-    const store = createFakeStore();
+    const store = createFakePgDb();
     await createUser(
       {
         password: "Correct.1",
@@ -242,7 +174,7 @@ describe("user config service", () => {
   });
 
   it("rejects usernames and passwords outside the credential format rules", async () => {
-    const store = createFakeStore();
+    const store = createFakePgDb();
 
     await expect(
       createUser(

@@ -1,31 +1,36 @@
 import { describe, expect, it, vi } from "vitest";
 import { searchMediaSources, type MediaSearchOptions } from "./media-search-service";
-import type { SiteConfigStore } from "@/modules/admin/server/site-config-service";
-import type { VideoSourceStore } from "@/modules/admin/server/video-source-service";
+import { createFakePgDb } from "../../../../tests/helpers/fake-pg-db";
 
-function createSiteConfigStore(): Pick<SiteConfigStore, "script"> {
-  return {
-    script: vi.fn(async () => ({
-      siteName: "MixTV",
-      siteAnnouncement: "",
-      doubanDataProxyMode: "direct",
-      doubanDataProxyUrl: "",
-      doubanImageProxyMode: "direct",
-      doubanImageProxyUrl: "",
-      doubanAuth: "",
-      enableKeywordFilter: "true",
-      enableStreamingSearch: "true",
-      showAdultContent: "false",
-    })),
-  };
+function createSiteConfigStore() {
+  return createFakePgDb({
+    app_configs: [
+      {
+        key: "site",
+        value: {
+          siteName: "MixTV",
+          siteAnnouncement: "",
+          doubanDataProxyMode: "direct",
+          doubanDataProxyUrl: "",
+          doubanImageProxyMode: "direct",
+          doubanImageProxyUrl: "",
+          doubanAuth: "",
+          enableKeywordFilter: true,
+          enableStreamingSearch: true,
+          showAdultContent: false,
+        },
+        updated_at: null,
+      },
+    ],
+  });
 }
 
-function createVideoSourceStore(): Pick<VideoSourceStore, "script"> {
-  return {
-    script: vi.fn(async () => ({
-      alpha: JSON.stringify({
+function createVideoSourceStore() {
+  return createFakePgDb({
+    video_sources: [
+      {
         adult: false,
-        apiUrl: "https://source.test/api",
+        api_url: "https://source.test/api",
         key: "alpha",
         name: "Alpha",
         no: 1,
@@ -33,9 +38,10 @@ function createVideoSourceStore(): Pick<VideoSourceStore, "script"> {
         type: "normal",
         validity: "valid",
         weight: 50,
-      }),
-    })),
-  };
+        updated_at: null,
+      },
+    ],
+  });
 }
 
 describe("media search service", () => {

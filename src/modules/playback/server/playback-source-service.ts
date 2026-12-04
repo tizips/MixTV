@@ -12,16 +12,19 @@ import {
   type MediaSearchCacheStore,
 } from "@/modules/search/server/media-search-cache-service";
 import { createMediaSearchIndex } from "@/shared/media/search-index";
+import { isConcreteResolutionQuality } from "@/modules/playback/domain/playback-quality";
 import {
   createPlaybackCacheKey,
   createPlaybackCacheStore,
   createPlaybackSourcesCacheKey,
+  deletePlaybackCacheEntry,
   readPlaybackCacheEntry,
   readPlaybackSourcesCacheEntry,
   savePlaybackCacheEntry,
   savePlaybackSourcesCacheEntry,
   type PlaybackCacheStore,
 } from "./playback-cache";
+import { probeM3u8Quality } from "./playback-quality-probe";
 
 const playbackSourceLookupConcurrency = 3;
 
@@ -48,6 +51,7 @@ export interface PlaybackSourcesOptions {
   maxPages?: number;
   onResult?: (result: PlaybackSourceItem) => void;
   onStart?: (summary: { total: number }) => void;
+  qualityProber?: (m3u8Url: string) => Promise<string | undefined>;
   searcher?: typeof searchVideoSource;
   siteConfigStore?: SiteConfigStore;
   timeoutMs?: number;
@@ -115,14 +119,14 @@ function toPublicSourceItem(
   probeUrl: string,
   resource: Awaited<ReturnType<typeof getVideoSourceDetail>>,
   fallbackId: string,
-  fallbackQuality?: string,
+  resolvedQuality?: string,
 ): PlaybackSourceItem {
   return {
     id: resource.id || fallbackId,
     key: resource.sourceKey,
     name: resource.sourceName || sourceName,
     probe_url: probeUrl,
-    quality: resource.quality ?? fallbackQuality,
+    quality: resolvedQuality ?? resource.quality,
     source_name: resource.sourceName || sourceName,
     total_episodes: resource.episodes.length,
   };
@@ -148,6 +152,7 @@ export async function getPlaybackSources(
     maxPages,
     onResult,
     onStart,
+    qualityProber,
     searcher = searchVideoSource,
     siteConfigStore,
     timeoutMs,
@@ -157,6 +162,13 @@ export async function getPlaybackSources(
   const index = readIndex(input);
   const keyword = readKeyword(input);
   const playbackSourcesCacheKey = createPlaybackSourcesCacheKey(index);
+  const resolveQuality =
+    qualityProber ??
+    ((url: string) =>
+      probeM3u8Quality(url, {
+        fetcher,
+        timeoutMs: Math.min(timeoutMs ?? 3000, 3000),
+      }));
   const cachedSources = await readPlaybackSourcesCacheEntry(cacheStore, playbackSourcesCacheKey);
 
   if (cachedSources) {
@@ -260,7 +272,7 @@ export async function getPlaybackSources(
 
         if (!detail.episodes.length) {
           if (cacheKey) {
-            await cacheStore.del(cacheKey);
+            await deletePlaybackCacheEntry(cacheStore, cacheKey);
           }
           await deleteMediaSearchCacheEntry(index, source.key, { store: indexCacheStore });
           return null;
@@ -269,10 +281,24 @@ export async function getPlaybackSources(
         await savePlaybackCacheEntry(cacheStore, createPlaybackCacheKey(source.key, detail.id), detail);
       } catch {
         if (cacheKey) {
-          await cacheStore.del(cacheKey);
+          await deletePlaybackCacheEntry(cacheStore, cacheKey);
         }
         await deleteMediaSearchCacheEntry(index, source.key, { store: indexCacheStore });
         return null;
+      }
+    }
+
+    const existingQuality = detail.quality ?? fallbackQuality;
+    let resolvedQuality = existingQuality;
+
+    if (!isConcreteResolutionQuality(existingQuality) && detail.episodes[0]) {
+      try {
+        const probedQuality = await resolveQuality(detail.episodes[0]);
+        if (probedQuality) {
+          resolvedQuality = probedQuality;
+        }
+      } catch {
+        // Quality probing failures must never block source resolution.
       }
     }
 
@@ -281,7 +307,7 @@ export async function getPlaybackSources(
       source.apiUrl,
       detail,
       fallbackId ?? detail.id,
-      fallbackQuality,
+      resolvedQuality,
     );
     try {
       await saveMediaSearchCacheEntries(index, toIndexCacheEntry(result), { store: indexCacheStore });

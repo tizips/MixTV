@@ -62,36 +62,6 @@ export class HistoryUpdateValidationError extends Error {
 
 const thirtyDaysInMs = 30 * 24 * 60 * 60 * 1000;
 const historyUpdateCacheSeconds = 2 * 60 * 60;
-const historyUpdateCacheKeyPrefix = "cache:update";
-const historyUpdateCacheTotalEpisodesField = "original_episodes";
-const playbackProgressHashKeySuffix = ":pr";
-
-const readHistoryUpdateCacheScript = `
-return redis.call("HGETALL", KEYS[1])
-`;
-
-const saveHistoryUpdateCacheScript = `
-redis.call("HSET", KEYS[1], ARGV[1], ARGV[2])
-redis.call("EXPIRE", KEYS[1], ARGV[3])
-return redis.call("HGETALL", KEYS[1])
-`;
-
-const listPlaybackHistoryKeysScript = `
-local cursor = "0"
-local keys = {}
-
-repeat
-  local result = redis.call("SCAN", cursor, "MATCH", ARGV[1], "COUNT", ARGV[2])
-  cursor = result[1]
-  local batch = result[2]
-
-  for index = 1, #batch do
-    keys[#keys + 1] = batch[index]
-  end
-until cursor == "0"
-
-return keys
-`;
 
 function normalizeHistoryUpdateTotal(totalEpisodes: number) {
   if (!Number.isFinite(totalEpisodes) || totalEpisodes < 0) {
@@ -99,14 +69,6 @@ function normalizeHistoryUpdateTotal(totalEpisodes: number) {
   }
 
   return Math.floor(totalEpisodes);
-}
-
-function createHistoryUpdateCacheKey(source: string, id: string) {
-  return `${historyUpdateCacheKeyPrefix}:${source}:${id}`;
-}
-
-function createPlaybackHistoryHashKeyPattern() {
-  return `*${playbackProgressHashKeySuffix}`;
 }
 
 function createVideoSourceEndpoint(source: Awaited<ReturnType<typeof getVideoSources>>["sources"][number]): VideoSourceEndpoint {
@@ -117,52 +79,25 @@ function createVideoSourceEndpoint(source: Awaited<ReturnType<typeof getVideoSou
   };
 }
 
-function toHashRecord(value: unknown) {
-  if (value && typeof value === "object" && !Array.isArray(value)) {
-    return Object.fromEntries(
-      Object.entries(value).filter((entry): entry is [string, string] => typeof entry[1] === "string"),
-    );
-  }
-
-  if (!Array.isArray(value)) {
-    return null;
-  }
-
-  const record: Record<string, string> = {};
-
-  for (let index = 0; index < value.length; index += 2) {
-    const key = value[index];
-    const fieldValue = value[index + 1];
-
-    if (typeof key === "string" && typeof fieldValue === "string") {
-      record[key] = fieldValue;
-    }
-  }
-
-  return record;
-}
-
-function toStringArray(value: unknown) {
-  if (!Array.isArray(value)) {
-    return [];
-  }
-
-  return value.filter((item): item is string => typeof item === "string");
-}
-
-async function readCachedSourceTotal(cacheStore: HistoryUpdateCacheStore, cacheKey: string) {
-  const record = toHashRecord(
-    await cacheStore.script(readHistoryUpdateCacheScript, {
-      keys: [cacheKey],
-      readOnly: true,
-    }),
+async function readCachedSourceTotal(
+  cacheStore: HistoryUpdateCacheStore,
+  source: string,
+  resourceId: string,
+) {
+  const result = await cacheStore.query<{ original_episodes: unknown }>(
+    `SELECT original_episodes
+     FROM history_update_cache
+     WHERE source = $1 AND resource_id = $2 AND expires_at > NOW()
+     LIMIT 1`,
+    [source, resourceId],
   );
 
-  if (!record) {
+  const row = result.rows[0];
+  if (!row) {
     return null;
   }
 
-  const totalEpisodes = Number(record[historyUpdateCacheTotalEpisodesField]);
+  const totalEpisodes = Number(row.original_episodes);
 
   if (!Number.isFinite(totalEpisodes) || totalEpisodes < 0) {
     return null;
@@ -175,13 +110,20 @@ async function readCachedSourceTotal(cacheStore: HistoryUpdateCacheStore, cacheK
 
 async function saveCachedSourceTotal(
   cacheStore: HistoryUpdateCacheStore,
-  cacheKey: string,
+  source: string,
+  resourceId: string,
   totalEpisodes: number,
 ) {
-  await cacheStore.script(saveHistoryUpdateCacheScript, {
-    args: [historyUpdateCacheTotalEpisodesField, totalEpisodes, historyUpdateCacheSeconds],
-    keys: [cacheKey],
-  });
+  const expiresAt = new Date(Date.now() + historyUpdateCacheSeconds * 1000).toISOString();
+
+  await cacheStore.query(
+    `INSERT INTO history_update_cache (source, resource_id, original_episodes, expires_at)
+     VALUES ($1, $2, $3, $4)
+     ON CONFLICT (source, resource_id) DO UPDATE SET
+       original_episodes = EXCLUDED.original_episodes,
+       expires_at = EXCLUDED.expires_at`,
+    [source, resourceId, totalEpisodes, expiresAt],
+  );
 }
 
 async function findEnabledSource(sourceKey: string, videoSourceStore: VideoSourceStore) {
@@ -193,20 +135,6 @@ async function findEnabledSource(sourceKey: string, videoSourceStore: VideoSourc
 
 function isStaleHistoryItem(item: HistoryItem, currentTime: number) {
   return currentTime - item.save_time > thirtyDaysInMs;
-}
-
-function readPlaybackHistoryUserIdFromKey(key: string) {
-  if (!key.endsWith(playbackProgressHashKeySuffix)) {
-    return "";
-  }
-
-  const prefixEnd = key.indexOf(":");
-
-  if (prefixEnd < 0 || prefixEnd >= key.length - playbackProgressHashKeySuffix.length) {
-    return "";
-  }
-
-  return key.slice(prefixEnd + 1, -playbackProgressHashKeySuffix.length);
 }
 
 function createHistoryUpdateEvent(
@@ -227,18 +155,21 @@ function createHistoryUpdateEvent(
 }
 
 export function createHistoryUpdateCacheStore() {
-  return createDbAdapter<unknown>({ namespace: "" });
+  return createDbAdapter();
 }
 
 async function listPlaybackHistoryUserIds(store: HistoryStore) {
-  const keys = toStringArray(
-    await store.script(listPlaybackHistoryKeysScript, {
-      args: [createPlaybackHistoryHashKeyPattern(), 1000],
-      readOnly: true,
-    }),
+  const result = await store.query<{ user_id: unknown }>(
+    "SELECT DISTINCT user_id FROM playback_progress",
   );
 
-  return [...new Set(keys.map(readPlaybackHistoryUserIdFromKey).filter((userId) => userId.length > 0))];
+  return [
+    ...new Set(
+      result.rows
+        .map((row) => (typeof row.user_id === "string" ? row.user_id.trim() : ""))
+        .filter((userId) => userId.length > 0),
+    ),
+  ];
 }
 
 async function resolveHistoryUpdateTotalEpisodes(
@@ -252,8 +183,7 @@ async function resolveHistoryUpdateTotalEpisodes(
     timeoutMs,
     videoSourceStore = createVideoSourceStore(),
   } = options;
-  const cacheKey = createHistoryUpdateCacheKey(item.source, item.id);
-  const cached = await readCachedSourceTotal(cacheStore, cacheKey);
+  const cached = await readCachedSourceTotal(cacheStore, item.source, item.id);
   const isCached = typeof cached?.original_episodes === "number";
   let resolvedTotalEpisodes = cached?.original_episodes;
 
@@ -270,7 +200,7 @@ async function resolveHistoryUpdateTotalEpisodes(
     });
 
     resolvedTotalEpisodes = detail.episodes.length;
-    await saveCachedSourceTotal(cacheStore, cacheKey, resolvedTotalEpisodes);
+    await saveCachedSourceTotal(cacheStore, item.source, item.id, resolvedTotalEpisodes);
   }
 
   return {

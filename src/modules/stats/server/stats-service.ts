@@ -57,53 +57,30 @@ export interface TrafficOverview {
   timeline: TrafficTimelinePoint[];
 }
 
-type StatsStore = DbPort<unknown, string>;
+type StatsStore = DbPort;
 
-const statsNamespace = "stats";
+interface TrafficStatRow {
+  day_key: unknown;
+  minute_key: unknown;
+  kind: unknown;
+  count: unknown;
+  duration_ms: unknown;
+  success_count: unknown;
+  fail_count: unknown;
+}
+
 const statsTtlSeconds = 8 * 24 * 60 * 60;
-
-const recordStatScript = `
-local fieldPrefix = ARGV[1]
-local countDelta = tonumber(ARGV[2])
-local durationDelta = tonumber(ARGV[3])
-local successDelta = tonumber(ARGV[4])
-local failDelta = tonumber(ARGV[5])
-local ttl = tonumber(ARGV[6])
-
-if countDelta ~= 0 then
-  redis.call("HINCRBY", KEYS[1], fieldPrefix .. ":count", countDelta)
-end
-
-if durationDelta ~= 0 then
-  redis.call("HINCRBY", KEYS[1], fieldPrefix .. ":duration", durationDelta)
-end
-
-if successDelta ~= 0 then
-  redis.call("HINCRBY", KEYS[1], fieldPrefix .. ":success", successDelta)
-end
-
-if failDelta ~= 0 then
-  redis.call("HINCRBY", KEYS[1], fieldPrefix .. ":fail", failDelta)
-end
-
-redis.call("EXPIRE", KEYS[1], ttl)
-return 1
-`;
-
-const readStatsDayScript = `
-return redis.call("HGETALL", KEYS[1])
-`;
 
 let statsStore: StatsStore | null = null;
 
 function getStatsStore() {
-  statsStore ??= createDbAdapter<unknown>({ namespace: statsNamespace });
+  statsStore ??= createDbAdapter();
 
   return statsStore;
 }
 
 export function createStatsStore() {
-  return createDbAdapter<unknown>({ namespace: statsNamespace });
+  return createDbAdapter();
 }
 
 export function resetStatsStoreForTest() {
@@ -135,35 +112,9 @@ function normalizeDurationMs(value: number | undefined) {
   return Math.floor(value);
 }
 
-function readNumber(value: unknown) {
-  return typeof value === "number" && Number.isFinite(value) ? value : 0;
-}
-
-function toHashRecord(value: unknown): Record<string, string> {
-  if (!Array.isArray(value)) {
-    return {};
-  }
-
-  const record: Record<string, string> = {};
-
-  for (let index = 0; index < value.length; index += 2) {
-    const field = value[index];
-    const fieldValue = value[index + 1];
-
-    if (typeof field === "string" && typeof fieldValue === "string") {
-      record[field] = fieldValue;
-    }
-  }
-
-  return record;
-}
-
-function createDayKey(date: Date) {
-  return `day:${toUtcMinuteParts(date).dayKey}`;
-}
-
-function createFieldPrefix(kind: StatsBucketKind, minuteKey: string) {
-  return `${kind}:${minuteKey}`;
+function readCount(value: unknown) {
+  const num = typeof value === "number" ? value : Number(value);
+  return Number.isFinite(num) && num > 0 ? Math.round(num) : 0;
 }
 
 function createEmptyMetric(): TrafficMinuteMetric {
@@ -205,6 +156,39 @@ function getDayLabel(dayKey: string) {
   }).format(date);
 }
 
+function toMetric(row?: TrafficStatRow): TrafficMinuteMetric {
+  if (!row) {
+    return createEmptyMetric();
+  }
+
+  const count = readCount(row.count);
+  const totalDurationMs = readCount(row.duration_ms);
+  const successCount = readCount(row.success_count);
+  const failCount = readCount(row.fail_count);
+
+  return {
+    averageDurationMs: count > 0 ? Math.round(totalDurationMs / count) : 0,
+    count,
+    failCount,
+    successCount,
+    totalDurationMs,
+  };
+}
+
+function addToMetric(target: TrafficMinuteMetric, row: TrafficStatRow) {
+  target.count += readCount(row.count);
+  target.totalDurationMs += readCount(row.duration_ms);
+  target.successCount += readCount(row.success_count);
+  target.failCount += readCount(row.fail_count);
+}
+
+function finalizeMetric(metric: TrafficMinuteMetric): TrafficMinuteMetric {
+  return {
+    ...metric,
+    averageDurationMs: metric.count > 0 ? Math.round(metric.totalDurationMs / metric.count) : 0,
+  };
+}
+
 async function recordStat(
   kind: StatsBucketKind,
   input: { countDelta?: number; durationMs?: number; ok?: boolean },
@@ -219,19 +203,31 @@ async function recordStat(
   const durationDelta = normalizeDurationMs(input.durationMs);
   const successDelta = input.ok === true ? 1 : 0;
   const failDelta = input.ok === false ? 1 : 0;
+  const expiresAt = new Date(timestamp.getTime() + statsTtlSeconds * 1000).toISOString();
 
   try {
-    await getStatsStore().script(recordStatScript, {
-      args: [
-        createFieldPrefix(kind, minuteKey),
+    await getStatsStore().query(
+      `INSERT INTO traffic_stats (
+         day_key, minute_key, kind, count, duration_ms, success_count, fail_count, expires_at
+       )
+       VALUES ($1, $2, $3, $4, $5, $6, $7, $8)
+       ON CONFLICT (day_key, minute_key, kind) DO UPDATE SET
+         count = traffic_stats.count + EXCLUDED.count,
+         duration_ms = traffic_stats.duration_ms + EXCLUDED.duration_ms,
+         success_count = traffic_stats.success_count + EXCLUDED.success_count,
+         fail_count = traffic_stats.fail_count + EXCLUDED.fail_count,
+         expires_at = EXCLUDED.expires_at`,
+      [
+        dayKey,
+        minuteKey,
+        kind,
         countDelta,
         durationDelta,
         successDelta,
         failDelta,
-        statsTtlSeconds,
+        expiresAt,
       ],
-      keys: [`day:${dayKey}`],
-    });
+    );
   } catch {
     // Stats collection must never break the request flow.
   }
@@ -253,152 +249,48 @@ export async function recordThirdPartyRequest(input: ThirdPartyRequestStatInput)
   await recordStat("third-party", { countDelta: 1, durationMs: input.durationMs, ok: input.ok });
 }
 
-function parseMetric(prefix: string, record: Record<string, string>): TrafficMinuteMetric {
-  const count = readNumber(Number(record[`${prefix}:count`]));
-  const totalDurationMs = readNumber(Number(record[`${prefix}:duration`]));
-  const successCount = readNumber(Number(record[`${prefix}:success`]));
-  const failCount = readNumber(Number(record[`${prefix}:fail`]));
-
-  return {
-    averageDurationMs: count > 0 ? Math.round(totalDurationMs / count) : 0,
-    count,
-    failCount,
-    successCount,
-    totalDurationMs,
-  };
-}
-
-function readMetricFromRecord(record: Record<string, string>, minuteKey: string, kind: StatsBucketKind) {
-  const prefix = createFieldPrefix(kind, minuteKey);
-
-  return parseMetric(prefix, record);
-}
-
-function aggregateDaySummary(dayKey: string, record: Record<string, string>): TrafficDaySummary {
-  const page = createEmptyMetric();
-  const api = createEmptyMetric();
-  const thirdParty = createEmptyMetric();
-
-  for (const [field, rawValue] of Object.entries(record)) {
-    const match = /^(page|api|third-party):\d{2}:\d{2}:(count|duration|success|fail)$/.exec(field);
-
-    if (!match) {
-      continue;
-    }
-
-    const kind = match[1] as StatsBucketKind;
-    const metricKey = match[2];
-    const value = Math.max(0, Math.round(Number(rawValue) || 0));
-    const target = kind === "page" ? page : kind === "api" ? api : thirdParty;
-
-    if (metricKey === "count") {
-      target.count += value;
-    } else if (metricKey === "duration") {
-      target.totalDurationMs += value;
-    } else if (metricKey === "success") {
-      target.successCount += value;
-    } else if (metricKey === "fail") {
-      target.failCount += value;
-    }
-  }
-
-  page.averageDurationMs = page.count > 0 ? Math.round(page.totalDurationMs / page.count) : 0;
-  api.averageDurationMs = api.count > 0 ? Math.round(api.totalDurationMs / api.count) : 0;
-  thirdParty.averageDurationMs = thirdParty.count > 0 ? Math.round(thirdParty.totalDurationMs / thirdParty.count) : 0;
-
-  return {
-    dayKey,
-    label: getDayLabel(dayKey),
-    page,
-    api,
-    thirdParty,
-  };
-}
-
-async function readTrafficDayRecord(dayKey: string) {
-  const record = toHashRecord(
-    await getStatsStore().script(readStatsDayScript, {
-      keys: [`day:${dayKey}`],
-      readOnly: true,
-    }),
-  );
-
-  return record;
-}
-
 export async function getTrafficSnapshot(timestamp = now()): Promise<TrafficSnapshot> {
   if (process.env.NODE_ENV === "test") {
     return {
       checkedAt: timestamp.toISOString(),
       minuteKey: `${toUtcMinuteParts(timestamp).dayKey} ${toUtcMinuteParts(timestamp).minuteKey}`,
-      page: {
-        averageDurationMs: 0,
-        count: 0,
-        failCount: 0,
-        successCount: 0,
-        totalDurationMs: 0,
-      },
-      api: {
-        averageDurationMs: 0,
-        count: 0,
-        failCount: 0,
-        successCount: 0,
-        totalDurationMs: 0,
-      },
-      thirdParty: {
-        averageDurationMs: 0,
-        count: 0,
-        failCount: 0,
-        successCount: 0,
-        totalDurationMs: 0,
-      },
+      page: createEmptyMetric(),
+      api: createEmptyMetric(),
+      thirdParty: createEmptyMetric(),
     };
   }
 
+  const { dayKey, minuteKey } = toUtcMinuteParts(timestamp);
+
   try {
-    const { dayKey, minuteKey } = toUtcMinuteParts(timestamp);
-    const record = toHashRecord(
-      await getStatsStore().script(readStatsDayScript, {
-        keys: [createDayKey(timestamp)],
-        readOnly: true,
-      }),
+    const result = await getStatsStore().query<TrafficStatRow>(
+      `SELECT day_key, minute_key, kind, count, duration_ms, success_count, fail_count
+       FROM traffic_stats
+       WHERE day_key = $1 AND minute_key = $2 AND expires_at > NOW()`,
+      [dayKey, minuteKey],
     );
-    const pagePrefix = createFieldPrefix("page", minuteKey);
-    const apiPrefix = createFieldPrefix("api", minuteKey);
-    const thirdPartyPrefix = createFieldPrefix("third-party", minuteKey);
+
+    const byKind = new Map<string, TrafficStatRow>();
+    for (const row of result.rows) {
+      if (typeof row.kind === "string") {
+        byKind.set(row.kind, row);
+      }
+    }
 
     return {
       checkedAt: timestamp.toISOString(),
       minuteKey: `${dayKey} ${minuteKey}`,
-      page: parseMetric(pagePrefix, record),
-      api: parseMetric(apiPrefix, record),
-      thirdParty: parseMetric(thirdPartyPrefix, record),
+      page: toMetric(byKind.get("page")),
+      api: toMetric(byKind.get("api")),
+      thirdParty: toMetric(byKind.get("third-party")),
     };
   } catch {
     return {
       checkedAt: timestamp.toISOString(),
-      minuteKey: `${toUtcMinuteParts(timestamp).dayKey} ${toUtcMinuteParts(timestamp).minuteKey}`,
-      page: {
-        averageDurationMs: 0,
-        count: 0,
-        failCount: 0,
-        successCount: 0,
-        totalDurationMs: 0,
-      },
-      api: {
-        averageDurationMs: 0,
-        count: 0,
-        failCount: 0,
-        successCount: 0,
-        totalDurationMs: 0,
-      },
-      thirdParty: {
-        averageDurationMs: 0,
-        count: 0,
-        failCount: 0,
-        successCount: 0,
-        totalDurationMs: 0,
-      },
+      minuteKey: `${dayKey} ${minuteKey}`,
+      page: createEmptyMetric(),
+      api: createEmptyMetric(),
+      thirdParty: createEmptyMetric(),
     };
   }
 }
@@ -458,24 +350,70 @@ export async function getTrafficOverview({
     return getUtcDateParts(date).dayKey;
   });
 
-  const dayRecords = await Promise.all(dayKeys.map(async (dayKey) => [dayKey, await readTrafficDayRecord(dayKey)] as const));
-  const dayRecordMap = new Map(dayRecords);
-  const dailySummaries = dayKeys.map((dayKey) => aggregateDaySummary(dayKey, dayRecordMap.get(dayKey) ?? {}));
+  const result = await getStatsStore().query<TrafficStatRow>(
+    `SELECT day_key, minute_key, kind, count, duration_ms, success_count, fail_count
+     FROM traffic_stats
+     WHERE day_key = ANY($1) AND expires_at > NOW()`,
+    [dayKeys],
+  );
+
+  const dayTotals = new Map<string, { page: TrafficMinuteMetric; api: TrafficMinuteMetric; thirdParty: TrafficMinuteMetric }>();
+  const minuteRows = new Map<string, TrafficStatRow>();
+
+  for (const row of result.rows) {
+    const dayKey = typeof row.day_key === "string" ? row.day_key : "";
+    const minuteKey = typeof row.minute_key === "string" ? row.minute_key : "";
+    const kind = typeof row.kind === "string" ? row.kind : "";
+
+    if (!dayKey || !minuteKey || !kind) {
+      continue;
+    }
+
+    let totals = dayTotals.get(dayKey);
+    if (!totals) {
+      totals = {
+        page: createEmptyMetric(),
+        api: createEmptyMetric(),
+        thirdParty: createEmptyMetric(),
+      };
+      dayTotals.set(dayKey, totals);
+    }
+
+    if (kind === "page") {
+      addToMetric(totals.page, row);
+    } else if (kind === "api") {
+      addToMetric(totals.api, row);
+    } else if (kind === "third-party") {
+      addToMetric(totals.thirdParty, row);
+    }
+
+    minuteRows.set(`${dayKey}:${minuteKey}:${kind}`, row);
+  }
+
+  const dailySummaries = dayKeys.map((dayKey) => {
+    const totals = dayTotals.get(dayKey);
+    return {
+      dayKey,
+      label: getDayLabel(dayKey),
+      page: totals ? finalizeMetric(totals.page) : createEmptyMetric(),
+      api: totals ? finalizeMetric(totals.api) : createEmptyMetric(),
+      thirdParty: totals ? finalizeMetric(totals.thirdParty) : createEmptyMetric(),
+    };
+  });
 
   const timeline = Array.from({ length: safeTimelineMinutes }, (_, index) => {
     const minuteOffset = safeTimelineMinutes - index - 1;
     const date = new Date(current.getTime() - minuteOffset * 60 * 1000);
     const { dayKey } = getUtcDateParts(date);
     const minuteKey = getUtcMinuteLabel(date);
-    const record = dayRecordMap.get(dayKey) ?? {};
 
     return {
       dayKey,
       label: minuteKey,
       minuteKey,
-      page: readMetricFromRecord(record, minuteKey, "page"),
-      api: readMetricFromRecord(record, minuteKey, "api"),
-      thirdParty: readMetricFromRecord(record, minuteKey, "third-party"),
+      page: toMetric(minuteRows.get(`${dayKey}:${minuteKey}:page`)),
+      api: toMetric(minuteRows.get(`${dayKey}:${minuteKey}:api`)),
+      thirdParty: toMetric(minuteRows.get(`${dayKey}:${minuteKey}:third-party`)),
     };
   });
 

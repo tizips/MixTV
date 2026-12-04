@@ -1,6 +1,7 @@
 import { createDbAdapter } from "@/infrastructure/db/db-adapter";
 import { createTrackedThirdPartyFetch } from "@/modules/stats";
 import type { DbPort } from "@/shared/db/db-port";
+import { getAppConfig, saveAppConfig } from "./admin-modules-store";
 import { createVideoSourceStore, syncVideoSourcesFromConfigContent } from "./video-source-service";
 import type { VideoSourceStore } from "./video-source-service";
 
@@ -25,51 +26,15 @@ export interface ConfigFilesSubscriptionUpdateResult {
   updated: boolean;
 }
 
-export type ConfigFilesStore = DbPort<ConfigFilesContent, string>;
+export type ConfigFilesStore = DbPort;
 
-const configFilesNamespace = "admin";
-const subscriptionKey = "subscription";
-const contentKey = "subscriptions";
-
-const saveSubscriptionScript = `
-redis.call("HSET", KEYS[1], "url", ARGV[1], "autoUpdate", ARGV[2], "updatedAt", ARGV[3])
-return 1
-`;
-
-const readSubscriptionScript = `
-return redis.call("HGETALL", KEYS[1])
-`;
+const subscriptionKey = "config_subscription";
+const contentKey = "config_content";
 
 const base58Alphabet = "123456789ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz";
 const base58Pattern = /^[1-9A-HJ-NP-Za-km-z]+$/;
 
 type FetchLike = typeof fetch;
-
-function toHashRecord(value: unknown): Record<string, string> {
-  if (value && typeof value === "object" && !Array.isArray(value)) {
-    return Object.fromEntries(
-      Object.entries(value)
-        .filter((entry): entry is [string, string] => typeof entry[1] === "string"),
-    );
-  }
-
-  if (!Array.isArray(value)) {
-    return {};
-  }
-
-  const record: Record<string, string> = {};
-
-  for (let index = 0; index < value.length; index += 2) {
-    const key = value[index];
-    const fieldValue = value[index + 1];
-
-    if (typeof key === "string" && typeof fieldValue === "string") {
-      record[key] = fieldValue;
-    }
-  }
-
-  return record;
-}
 
 function base58ToBytes(input: string): Uint8Array {
   const indexes = Object.fromEntries(base58Alphabet.split("").map((char, index) => [char, index]));
@@ -154,25 +119,18 @@ async function decodeSubscriptionPayload(rawBody: string): Promise<string> {
 }
 
 export function createConfigFilesStore(): ConfigFilesStore {
-  return createDbAdapter<ConfigFilesContent>({
-    namespace: configFilesNamespace,
-  });
+  return createDbAdapter();
 }
 
 export async function getConfigFilesSubscription(
   store: ConfigFilesStore = createConfigFilesStore(),
 ): Promise<ConfigFilesSubscription> {
-  const record = toHashRecord(
-    await store.script(readSubscriptionScript, {
-      keys: [subscriptionKey],
-      readOnly: true,
-    }),
-  );
+  const stored = await getAppConfig<Partial<ConfigFilesSubscription>>(subscriptionKey, store);
 
   return {
-    autoUpdate: record.autoUpdate === "true",
-    updatedAt: record.updatedAt || null,
-    url: record.url,
+    autoUpdate: stored?.autoUpdate === true,
+    updatedAt: typeof stored?.updatedAt === "string" ? stored.updatedAt : null,
+    url: typeof stored?.url === "string" ? stored.url : "",
   };
 }
 
@@ -192,10 +150,7 @@ export async function saveConfigFilesSubscription(
     url,
   };
 
-  await store.script(saveSubscriptionScript, {
-    args: [saved.url, saved.autoUpdate, saved.updatedAt],
-    keys: [subscriptionKey],
-  });
+  await saveAppConfig(subscriptionKey, saved, saved.updatedAt, store);
 
   return saved;
 }
@@ -262,10 +217,7 @@ export async function saveConfigFilesSubscriptionAutoUpdate(
     url: current.url ?? "",
   };
 
-  await store.script(saveSubscriptionScript, {
-    args: [saved.url, saved.autoUpdate, saved.updatedAt],
-    keys: [subscriptionKey],
-  });
+  await saveAppConfig(subscriptionKey, saved, saved.updatedAt, store);
 
   return saved;
 }
@@ -273,11 +225,11 @@ export async function saveConfigFilesSubscriptionAutoUpdate(
 export async function getConfigFilesContent(
   store: ConfigFilesStore = createConfigFilesStore(),
 ): Promise<ConfigFilesContent> {
-  const record = await store.get(contentKey);
+  const stored = await getAppConfig<Partial<ConfigFilesContent>>(contentKey, store);
 
-  return record ?? {
-    content: "",
-    updatedAt: null,
+  return {
+    content: typeof stored?.content === "string" ? stored.content : "",
+    updatedAt: typeof stored?.updatedAt === "string" ? stored.updatedAt : null,
   };
 }
 
@@ -300,12 +252,12 @@ export async function saveConfigFilesContent(
   store: ConfigFilesStore = createConfigFilesStore(),
   videoSourceStore: VideoSourceStore = createVideoSourceStore(),
 ): Promise<ConfigFilesContent> {
-  const saved = {
+  const saved: ConfigFilesContent = {
     content,
     updatedAt: new Date().toISOString(),
   };
 
-  await store.set(contentKey, saved);
+  await saveAppConfig(contentKey, saved, saved.updatedAt, store);
   await syncVideoSourcesFromConfigContent(content, videoSourceStore);
 
   return saved;

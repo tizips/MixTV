@@ -3,10 +3,12 @@ import { AdminModuleValidationError } from "./admin-module-error";
 import {
   asObject,
   createAdminModulesStore,
+  getAppConfig,
   now,
   readBoolean,
   readNumber,
   readString,
+  saveAppConfig,
   type AdminModulesStore,
 } from "./admin-modules-store";
 
@@ -43,16 +45,7 @@ export interface CloudSearchConfig {
   updatedAt: string | null;
 }
 
-const key = "cloud-search";
-
-const readCloudSearchConfigScript = `
-return redis.call("HGETALL", KEYS[1])
-`;
-
-const saveCloudSearchConfigScript = `
-redis.call("HSET", KEYS[1], "enabled", ARGV[1], "panSouUrl", ARGV[2], "requestTimeoutSeconds", ARGV[3], "supportedDriveTypes", ARGV[4], "updatedAt", ARGV[5])
-return 1
-`;
+const key = "cloud_search";
 
 const cloudSearchDriveTypeKeys = new Set<CloudSearchDriveTypeKey>([
   "baidu",
@@ -106,78 +99,36 @@ function normalizePanSouUrl(value: string) {
   return trimmed || defaultCloudSearchPanSouUrl;
 }
 
-function toHashRecord(value: unknown): Record<string, string> {
-  if (value && typeof value === "object" && !Array.isArray(value)) {
-    return Object.fromEntries(
-      Object.entries(value)
-        .filter((entry): entry is [string, string] => typeof entry[1] === "string"),
-    );
-  }
+export async function getCloudSearchConfig(
+  store: AdminModulesStore = createAdminModulesStore(),
+): Promise<CloudSearchConfig> {
+  const stored = await getAppConfig<Partial<CloudSearchConfig>>(key, store);
 
-  if (!Array.isArray(value)) {
-    return {};
-  }
-
-  const record: Record<string, string> = {};
-
-  for (let index = 0; index < value.length; index += 2) {
-    const key = value[index];
-    const fieldValue = value[index + 1];
-
-    if (typeof key === "string" && typeof fieldValue === "string") {
-      record[key] = fieldValue;
-    }
-  }
-
-  return record;
-}
-
-function readHashCloudSearchConfig(raw: unknown): Partial<CloudSearchConfig> | null {
-  const record = toHashRecord(raw);
-
-  if (Object.keys(record).length === 0) {
-    return null;
-  }
-
-  let supportedDriveTypes: CloudSearchDriveTypeKey[] | undefined;
-
-  if (typeof record.supportedDriveTypes === "string") {
-    try {
-      supportedDriveTypes = normalizeCloudSearchDriveTypes(JSON.parse(record.supportedDriveTypes) as unknown);
-    } catch {
-      supportedDriveTypes = [];
-    }
+  if (!stored) {
+    return {
+      ...defaultCloudSearchConfig,
+      supportedDriveTypes: [...defaultCloudSearchConfig.supportedDriveTypes],
+    };
   }
 
   return {
-    ...(record.enabled === "true" ? { enabled: true } : record.enabled === "false" ? { enabled: false } : {}),
-    ...(typeof record.panSouUrl === "string" ? { panSouUrl: record.panSouUrl } : {}),
-    ...(typeof record.requestTimeoutSeconds === "string"
-      ? { requestTimeoutSeconds: readNumber({ requestTimeoutSeconds: record.requestTimeoutSeconds }, "requestTimeoutSeconds", 30, 1, 120) }
-      : {}),
-    ...(supportedDriveTypes ? { supportedDriveTypes } : {}),
-    ...(typeof record.updatedAt === "string" ? { updatedAt: record.updatedAt } : {}),
+    enabled: typeof stored.enabled === "boolean" ? stored.enabled : defaultCloudSearchConfig.enabled,
+    panSouUrl: normalizePanSouUrl(
+      typeof stored.panSouUrl === "string" ? stored.panSouUrl : defaultCloudSearchConfig.panSouUrl,
+    ),
+    requestTimeoutSeconds:
+      typeof stored.requestTimeoutSeconds === "number" || typeof stored.requestTimeoutSeconds === "string"
+        ? readNumber({ requestTimeoutSeconds: stored.requestTimeoutSeconds }, "requestTimeoutSeconds", 30, 1, 120)
+        : defaultCloudSearchConfig.requestTimeoutSeconds,
+    supportedDriveTypes: normalizeCloudSearchDriveTypes(stored.supportedDriveTypes),
+    updatedAt: typeof stored.updatedAt === "string" ? stored.updatedAt : null,
   };
 }
 
-export async function getCloudSearchConfig(store: AdminModulesStore = createAdminModulesStore()) {
-  const rawHashConfig = await store.script<Record<string, string> | string[]>(readCloudSearchConfigScript, {
-    keys: [key],
-    readOnly: true,
-  });
-  const config = {
-    ...defaultCloudSearchConfig,
-    ...readHashCloudSearchConfig(rawHashConfig),
-  };
-
-  return {
-    ...config,
-    panSouUrl: normalizePanSouUrl(config.panSouUrl),
-    supportedDriveTypes: normalizeCloudSearchDriveTypes(config.supportedDriveTypes),
-  };
-}
-
-export async function saveCloudSearchConfig(input: unknown, store: AdminModulesStore = createAdminModulesStore()) {
+export async function saveCloudSearchConfig(
+  input: unknown,
+  store: AdminModulesStore = createAdminModulesStore(),
+) {
   const payload = asObject(input);
   const supportedDriveTypes = Array.isArray(payload.supportedDriveTypes)
     ? normalizeCloudSearchDriveTypes(payload.supportedDriveTypes)
@@ -195,16 +146,7 @@ export async function saveCloudSearchConfig(input: unknown, store: AdminModulesS
     updatedAt: now(),
   };
 
-  await store.script(saveCloudSearchConfigScript, {
-    args: [
-      String(saved.enabled),
-      saved.panSouUrl,
-      String(saved.requestTimeoutSeconds),
-      JSON.stringify(saved.supportedDriveTypes),
-      saved.updatedAt,
-    ],
-    keys: [key],
-  });
+  await saveAppConfig(key, saved, saved.updatedAt, store);
 
   return saved;
 }
