@@ -338,14 +338,14 @@ export function DanmakuPanel() {
     <Card>
       <div className="flex flex-col gap-4 p-6 pb-0 md:p-8 md:pb-0">
         <div className="flex flex-col gap-3 lg:flex-row lg:items-start lg:justify-between">
-          <div className="space-y-3">
+          <div className="space-y-2">
             <div className="flex items-center gap-3">
-              <FileTextOutlined className="text-2xl text-accent" />
-              <h2 className="text-2xl font-semibold tracking-tight text-foreground md:text-3xl">
+              <FileTextOutlined className="text-xl text-accent" />
+              <h2 className="text-xl font-semibold tracking-tight text-foreground md:text-2xl">
                 弹幕配置
               </h2>
             </div>
-            <p className="max-w-3xl text-sm leading-7 text-default-600 md:text-base">
+            <p className="max-w-3xl text-sm leading-6 text-muted">
               管理播放页弹幕服务的开关、服务地址、访问令牌和请求超时，前台播放能力会直接读取这里的配置。
             </p>
           </div>
@@ -371,7 +371,7 @@ export function DanmakuPanel() {
           description="默认服务为 https://smonedanmu.vercel.app，默认令牌为 smonetv。自建服务时建议先完成一次连接测试再保存。"
           action={
             <a
-              className="inline-flex h-8 shrink-0 items-center justify-center gap-2 whitespace-nowrap rounded-md border border-default-300 bg-background px-3 text-sm font-medium text-foreground transition-colors hover:bg-default-100"
+              className="inline-flex h-8 shrink-0 items-center justify-center gap-2 whitespace-nowrap rounded-md border border-(--glass-border-strong) bg-surface-secondary px-3 text-sm font-medium text-foreground transition-colors hover:bg-foreground/5"
               href="https://github.com/huangxd-/danmu_api"
               rel="noreferrer"
               target="_blank"
@@ -385,7 +385,7 @@ export function DanmakuPanel() {
         <div className="flex flex-wrap items-center justify-between gap-4 pt-10">
           <div>
             <p className="text-sm font-medium text-foreground">启用弹幕服务</p>
-            <p className="text-xs leading-5 text-default-500">
+            <p className="text-xs leading-5 text-muted">
               关闭后，前台播放页不会请求弹幕接口，也不会展示弹幕交互入口。
             </p>
           </div>

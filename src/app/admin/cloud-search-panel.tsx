@@ -358,7 +358,7 @@ function CloudSearchDriveTypeSelector({
                 <span className="block truncate text-sm font-semibold text-foreground">
                   {option.label}
                 </span>
-                <span className="mt-1 block truncate text-xs leading-5 text-default-500">
+                <span className="mt-1 block truncate text-xs leading-5 text-muted">
                   已接入 PanSou 类型
                 </span>
               </span>
@@ -497,14 +497,14 @@ export function CloudSearchPanel() {
     <Card>
       <div className="flex flex-col gap-4 p-6 pb-0 md:p-8 md:pb-0">
         <div className="flex flex-col gap-3 lg:flex-row lg:items-start lg:justify-between">
-          <div className="space-y-3">
+          <div className="space-y-2">
             <div className="flex items-center gap-3">
-              <CloudDownloadOutlined className="text-2xl text-accent" />
-              <h2 className="text-2xl font-semibold tracking-tight text-foreground md:text-3xl">
+              <CloudDownloadOutlined className="text-xl text-accent" />
+              <h2 className="text-xl font-semibold tracking-tight text-foreground md:text-2xl">
                 网盘搜索
               </h2>
             </div>
-            <p className="max-w-3xl text-sm leading-7 text-default-600 md:text-base">
+            <p className="max-w-3xl text-sm leading-6 text-muted">
               配置 PanSou 服务地址、请求超时和可展示的网盘类型，类型列表由
               PanSou 接口提供。
             </p>
@@ -531,7 +531,7 @@ export function CloudSearchPanel() {
           description="当前默认服务地址为 https://so.252035.xyz，支持类型由 PanSou 接口返回。"
           action={
             <a
-              className="inline-flex h-8 shrink-0 items-center justify-center gap-2 whitespace-nowrap rounded-md border border-default-300 bg-background px-3 text-sm font-medium text-foreground transition-colors hover:bg-default-100"
+              className="inline-flex h-8 shrink-0 items-center justify-center gap-2 whitespace-nowrap rounded-md border border-(--glass-border-strong) bg-surface-secondary px-3 text-sm font-medium text-foreground transition-colors hover:bg-foreground/5"
               href="https://github.com/fish2018/pansou"
               rel="noreferrer"
               target="_blank"
@@ -545,7 +545,7 @@ export function CloudSearchPanel() {
         <div className="flex flex-wrap items-center justify-between gap-4 pt-10">
           <div>
             <p className="text-sm font-medium text-foreground">启用网盘搜索</p>
-            <p className="text-xs leading-5 text-default-500">
+            <p className="text-xs leading-5 text-muted">
               控制前台是否展示并请求网盘搜索能力。
             </p>
           </div>
@@ -580,10 +580,10 @@ export function CloudSearchPanel() {
 
         <div className="flex flex-wrap items-center justify-between gap-3 pt-4 pb-3">
           <div>
-            <p className="text-sm font-medium text-default-500">
+            <p className="text-sm font-medium text-muted">
               支持的网盘类型
             </p>
-            <p className="text-base font-semibold text-foreground">
+            <p className="text-base font-semibold text-foreground tabular-nums">
               {config.supportedDriveTypes.length} / {driveTypes.length} 项已选
             </p>
           </div>

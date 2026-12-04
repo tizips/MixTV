@@ -300,16 +300,14 @@ export function HomepageConfigPanel() {
       <Card loading={isLoading}>
         <div className="flex flex-col">
           <div className="flex flex-wrap items-start justify-between gap-4">
-            <div className="space-y-3">
+            <div className="space-y-2">
               <div className="flex items-center gap-3">
-                <LayoutOutlined className="text-2xl text-accent" />
-                <div>
-                  <h2 className="text-2xl font-semibold tracking-tight text-foreground md:text-3xl">
-                    首页模块配置
-                  </h2>
-                </div>
+                <LayoutOutlined className="text-xl text-accent" />
+                <h2 className="text-xl font-semibold tracking-tight text-foreground md:text-2xl">
+                  首页模块配置
+                </h2>
               </div>
-              <p className="max-w-3xl text-sm leading-7 text-default-600 md:text-base">
+              <p className="max-w-3xl text-sm leading-6 text-muted">
                 通过首页模块开关控制各分区显示状态，开关调整后会立即写入配置接口。
               </p>
             </div>
@@ -326,7 +324,7 @@ export function HomepageConfigPanel() {
 
         <div className="flex flex-wrap items-center justify-between gap-3">
           <p className="text-sm font-medium text-foreground">首页模块</p>
-          <p className="text-sm text-default-500">
+          <p className="text-sm text-muted tabular-nums">
             最后更新时间 {formatLastUpdated(lastUpdated)}
           </p>
         </div>

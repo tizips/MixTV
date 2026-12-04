@@ -344,16 +344,14 @@ export function ConfigFilesPanel() {
       <Card>
         <div className="flex flex-col">
           <div className="flex flex-wrap items-start justify-between gap-4">
-            <div className="space-y-3">
+            <div className="space-y-2">
               <div className="flex items-center gap-3">
-                <FolderOpenOutlined className="text-2xl text-accent" />
-                <div>
-                  <h2 className="text-2xl font-semibold tracking-tight text-foreground md:text-3xl">
-                    配置文件
-                  </h2>
-                </div>
+                <FolderOpenOutlined className="text-xl text-accent" />
+                <h2 className="text-xl font-semibold tracking-tight text-foreground md:text-2xl">
+                  配置文件
+                </h2>
               </div>
-              <p className="max-w-3xl text-sm leading-7 text-default-600 md:text-base">
+              <p className="max-w-3xl text-sm leading-6 text-muted">
                 这里显示拉取下来的内容，也可以手动修改后保存。
               </p>
             </div>
@@ -387,7 +385,7 @@ export function ConfigFilesPanel() {
         <Form form={subscriptionForm} layout="vertical" onFinish={pullConfig}>
           <div className="flex flex-wrap items-center justify-between gap-3 mb-0 pt-10">
             <p className="text-sm font-medium text-foreground">订阅链接</p>
-            <p className="text-sm text-default-500">
+            <p className="text-sm text-muted tabular-nums">
               最后更新时间 {formatLastUpdated(lastUpdated)}
             </p>
           </div>

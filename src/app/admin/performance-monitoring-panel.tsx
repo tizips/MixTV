@@ -112,16 +112,14 @@ export function PerformanceMonitoringPanel() {
     <Card>
       <div className="flex flex-col">
         <div className="flex flex-wrap items-start justify-between gap-4">
-          <div className="space-y-3">
+          <div className="space-y-2">
             <div className="flex items-center gap-3">
-              <DashboardOutlined className="text-2xl text-accent" />
-              <div>
-                <h2 className="text-2xl font-semibold tracking-tight text-foreground md:text-3xl">
-                  性能监控
-                </h2>
-              </div>
+              <DashboardOutlined className="text-xl text-accent" />
+              <h2 className="text-xl font-semibold tracking-tight text-foreground md:text-2xl">
+                性能监控
+              </h2>
             </div>
-            <p className="max-w-3xl text-sm leading-7 text-default-600 md:text-base">
+            <p className="max-w-3xl text-sm leading-6 text-muted">
               汇总应用进程、系统资源、数据库查询、请求吞吐和 API
               流量的实时运行指标。
             </p>
@@ -159,7 +157,7 @@ export function PerformanceMonitoringPanel() {
               <p className="mb-0! text-base font-semibold text-foreground">
                 核心资源与吞吐监控
               </p>
-              <span className="rounded-md bg-default-100 px-2 py-0.5 text-xs font-medium text-default-500">
+              <span className="rounded-md bg-surface-secondary px-2 py-0.5 text-xs font-medium text-muted tabular-nums">
                 {metrics.length > 0
                   ? `已加载 ${metrics.length} 项指标`
                   : "等待指标返回"}
@@ -185,15 +183,15 @@ export function PerformanceMonitoringPanel() {
           ) : null}
 
           {isLoading && metrics.length === 0 ? (
-            <div className="grid overflow-hidden rounded-lg border border-default-200 bg-surface md:grid-cols-2 xl:grid-cols-3">
+            <div className="grid overflow-hidden rounded-lg border border-(--ant-color-border) bg-surface md:grid-cols-2 xl:grid-cols-3">
               {Array.from({ length: 6 }, (_, index) => (
                 <div
                   key={index}
-                  className="grid gap-3 border-b border-default-200 p-4 md:border-r md:nth-[2n]:border-r-0 xl:nth-[2n]:border-r xl:nth-[3n]:border-r-0 nth-last-[-n+1]:border-b-0 md:nth-last-[-n+2]:border-b-0 xl:nth-last-[-n+3]:border-b-0"
+                  className="grid gap-3 border-b border-(--ant-color-border) p-4 md:border-r md:nth-[2n]:border-r-0 xl:nth-[2n]:border-r xl:nth-[3n]:border-r-0 nth-last-[-n+1]:border-b-0 md:nth-last-[-n+2]:border-b-0 xl:nth-last-[-n+3]:border-b-0"
                 >
-                  <div className="h-4 w-24 rounded bg-default-200/80" />
-                  <div className="h-7 w-20 rounded bg-default-200/80" />
-                  <div className="h-3 w-36 rounded bg-default-200/80" />
+                  <div className="h-4 w-24 rounded bg-surface-secondary" />
+                  <div className="h-7 w-20 rounded bg-surface-secondary" />
+                  <div className="h-3 w-36 rounded bg-surface-secondary" />
                 </div>
               ))}
             </div>
@@ -210,7 +208,7 @@ export function PerformanceMonitoringPanel() {
                     className="grid gap-4 border-b border-(--ant-color-border) p-4 md:border-r md:nth-[2n]:border-r-0 xl:nth-[2n]:border-r xl:nth-[3n]:border-r-0 nth-last-[-n+1]:border-b-0 md:nth-last-[-n+2]:border-b-0 xl:nth-last-[-n+3]:border-b-0"
                   >
                     <div className="grid grid-cols-[minmax(0,1fr)_auto] items-center gap-3">
-                      <p className="mb-0! min-w-0 text-sm font-medium text-default-600">
+                      <p className="mb-0! min-w-0 text-sm font-medium text-muted">
                         {metric.title}
                       </p>
                       <span
@@ -220,10 +218,10 @@ export function PerformanceMonitoringPanel() {
                       </span>
                     </div>
                     <div className="grid gap-1">
-                      <p className="mb-0! text-2xl font-semibold tracking-tight text-foreground">
+                      <p className="mb-0! text-2xl font-semibold tracking-tight text-foreground tabular-nums">
                         {metric.value}
                       </p>
-                      <p className="text-xs leading-5 text-default-500">
+                      <p className="text-xs leading-5 text-muted tabular-nums">
                         {metric.detail}
                         {metric.detailAccent ? (
                           <span className={`ml-1 font-semibold ${metric.tone}`}>
@@ -247,7 +245,7 @@ export function PerformanceMonitoringPanel() {
             <p className="mb-0! text-sm font-medium text-foreground">
               监控范围
             </p>
-            <span className="text-sm text-default-500">
+            <span className="text-sm text-muted">
               当前面板覆盖运行资源、查询、请求和 API 流量状态
             </span>
           </div>
@@ -281,7 +279,7 @@ export function PerformanceMonitoringPanel() {
                     <span className="block text-sm font-medium text-foreground">
                       {item.label}
                     </span>
-                    <span className="mt-0.5 block text-xs text-default-500">
+                    <span className="mt-0.5 block text-xs text-muted">
                       {item.value}
                     </span>
                   </div>

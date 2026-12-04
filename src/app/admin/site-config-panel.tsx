@@ -339,16 +339,14 @@ export function SiteConfigPanel({
       <Card loading={isLoading}>
         <div className="flex flex-col">
           <div className="flex flex-wrap items-start justify-between gap-4">
-            <div className="space-y-3">
+            <div className="space-y-2">
               <div className="flex items-center gap-3">
-                <SlidersOutlined className="text-2xl text-accent" />
-                <div>
-                  <h2 className="text-2xl font-semibold tracking-tight text-foreground md:text-3xl">
-                    站点配置
-                  </h2>
-                </div>
+                <SlidersOutlined className="text-xl text-accent" />
+                <h2 className="text-xl font-semibold tracking-tight text-foreground md:text-2xl">
+                  站点配置
+                </h2>
               </div>
-              <p className="max-w-3xl text-sm leading-7 text-default-600 md:text-base">
+              <p className="max-w-3xl text-sm leading-6 text-muted">
                 这里维护豆瓣代理和认证信息，页面只保留当前需要的配置项，布局也收紧成更直接的单页表单。
               </p>
             </div>
@@ -388,7 +386,7 @@ export function SiteConfigPanel({
         >
           <div className="flex flex-wrap items-center justify-between gap-3 pt-10">
             <p className="text-sm font-medium text-foreground">豆瓣配置</p>
-            <p className="text-sm text-default-500">
+            <p className="text-sm text-muted tabular-nums">
               最后更新时间 {formatLastUpdated(lastUpdated)}
             </p>
           </div>
@@ -407,7 +405,7 @@ export function SiteConfigPanel({
             </Col>
           </Row>
 
-          <p className="text-sm text-default-500">
+          <p className="text-sm text-muted">
             数据代理用于服务端抓取豆瓣数据，图片代理用于页面图片资源加载。
           </p>
 

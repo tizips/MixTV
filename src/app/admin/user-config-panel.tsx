@@ -557,16 +557,14 @@ export function UserConfigPanel() {
         <Card loading={isLoading}>
           <div className="flex flex-col">
             <div className="flex flex-wrap items-start justify-between gap-4">
-              <div className="space-y-3">
+              <div className="space-y-2">
                 <div className="flex items-center gap-3">
-                  <TeamOutlined className="text-2xl text-accent" />
-                  <div>
-                    <h2 className="text-2xl font-semibold tracking-tight text-foreground md:text-3xl">
-                      用户配置
-                    </h2>
-                  </div>
+                  <TeamOutlined className="text-xl text-accent" />
+                  <h2 className="text-xl font-semibold tracking-tight text-foreground md:text-2xl">
+                    用户配置
+                  </h2>
                 </div>
-                <p className="max-w-3xl text-sm leading-7 text-default-600 md:text-base">
+                <p className="max-w-3xl text-sm leading-6 text-muted">
                   管理用户账号、角色、状态和密码，列表操作会立即写入用户配置接口。
                 </p>
               </div>
@@ -590,12 +588,12 @@ export function UserConfigPanel() {
                   <p className="text-sm font-medium text-foreground">
                     用户统计
                   </p>
-                  <p className="mt-1 text-xs leading-5 text-default-500">
+                  <p className="mt-1 text-xs leading-5 text-muted">
                     当前账号、角色和访问状态概览。
                   </p>
                 </div>
               </div>
-              <p className="text-xs text-default-500 md:text-sm">
+              <p className="text-xs text-muted tabular-nums md:text-sm">
                 最后更新时间 {formatLastUpdated(lastUpdated)}
               </p>
             </div>
@@ -604,13 +602,13 @@ export function UserConfigPanel() {
               <div className="border-b border-(--ant-color-border) p-4 lg:border-b-0 lg:border-r">
                 <div className="flex items-start justify-between gap-4">
                   <div>
-                    <p className="text-xs font-medium uppercase text-default-500">
+                    <p className="text-xs font-medium uppercase text-muted">
                       Total users
                     </p>
-                    <p className="mt-2 text-4xl font-semibold text-foreground">
+                    <p className="mt-2 text-4xl font-semibold text-foreground tabular-nums">
                       {userTotal}
                     </p>
-                    <p className="mt-2 text-sm text-default-500">用户总数</p>
+                    <p className="mt-2 text-sm text-muted">用户总数</p>
                   </div>
                   <span className="flex h-11 w-11 shrink-0 items-center justify-center rounded-lg bg-accent/10 text-accent">
                     <UserOutlined className="text-lg" />
@@ -631,7 +629,7 @@ export function UserConfigPanel() {
                   />
                 </div>
 
-                <div className="mt-3 flex flex-wrap gap-x-4 gap-y-2 text-xs text-default-500">
+                <div className="mt-3 flex flex-wrap gap-x-4 gap-y-2 text-xs text-muted tabular-nums">
                   <span className="inline-flex items-center gap-1.5">
                     <span className="h-2 w-2 rounded-full bg-accent" />
                     正常 {activeUserPercent}%
@@ -650,7 +648,7 @@ export function UserConfigPanel() {
                       <span className="flex h-9 w-9 shrink-0 items-center justify-center rounded-lg bg-accent/10 text-accent">
                         {item.icon}
                       </span>
-                      <span className="text-xs font-medium text-default-500">
+                      <span className="text-xs font-medium text-muted tabular-nums">
                         {item.width}%
                       </span>
                     </div>
@@ -659,11 +657,11 @@ export function UserConfigPanel() {
                         <p className="text-sm font-medium text-foreground">
                           {item.label}
                         </p>
-                        <p className="mt-1 text-xs text-default-500">
+                        <p className="mt-1 text-xs text-muted">
                           {item.helper}
                         </p>
                       </div>
-                      <span className="text-2xl font-semibold text-foreground">
+                      <span className="text-2xl font-semibold text-foreground tabular-nums">
                         {item.value}
                       </span>
                     </div>

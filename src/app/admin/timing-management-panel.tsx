@@ -354,14 +354,14 @@ export function TimingManagementPanel() {
     <Card>
       <div className="flex flex-col gap-4 p-6 pb-0 md:p-8 md:pb-0">
         <div className="flex flex-col gap-3 lg:flex-row lg:items-start lg:justify-between">
-          <div className="space-y-3">
+          <div className="space-y-2">
             <div className="flex items-center gap-3">
-              <ClockCircleOutlined className="text-2xl text-accent" />
-              <h2 className="text-2xl font-semibold tracking-tight text-foreground md:text-3xl">
+              <ClockCircleOutlined className="text-xl text-accent" />
+              <h2 className="text-xl font-semibold tracking-tight text-foreground md:text-2xl">
                 定时管理
               </h2>
             </div>
-            <p className="max-w-3xl text-sm leading-7 text-default-600 md:text-base">
+            <p className="max-w-3xl text-sm leading-6 text-muted">
               每天凌晨 1 点自动更新播放记录和收藏的剧集信息。关闭可减少服务器出站流量。
             </p>
           </div>
@@ -399,7 +399,7 @@ export function TimingManagementPanel() {
             <p className="text-sm font-medium text-foreground">
               启用自动刷新播放记录和收藏
             </p>
-            <p className="text-xs leading-5 text-default-500">
+            <p className="text-xs leading-5 text-muted">
               关闭后定时任务不会主动请求站点接口。
             </p>
           </div>
@@ -517,7 +517,7 @@ export function TimingManagementPanel() {
             <p className="text-sm font-medium text-foreground">
               仅刷新连载中的剧集
             </p>
-            <p className="text-xs leading-5 text-default-500">
+            <p className="text-xs leading-5 text-muted">
               开启后完结剧集会跳过，进一步减少出站请求。
             </p>
           </div>

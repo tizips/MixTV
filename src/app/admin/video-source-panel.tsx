@@ -895,7 +895,7 @@ export function VideoSourcePanel() {
       dataIndex: "key",
       title: "KEY",
       render: (key: VideoSourceItem["key"]) => (
-        <span className="font-mono text-xs text-default-600">{key}</span>
+        <span className="font-mono text-xs text-muted">{key}</span>
       ),
     },
     {
@@ -934,7 +934,7 @@ export function VideoSourcePanel() {
       dataIndex: "weight",
       title: "权重",
       render: (weight: VideoSourceItem["weight"]) => (
-        <Tag color="processing">{weight}</Tag>
+        <Tag color="processing" className="tabular-nums">{weight}</Tag>
       ),
     },
     {
@@ -1001,16 +1001,14 @@ export function VideoSourcePanel() {
       <Card loading={isLoading}>
         <div className="flex flex-col">
           <div className="flex flex-wrap items-start justify-between gap-4">
-            <div className="space-y-3">
+            <div className="space-y-2">
               <div className="flex items-center gap-3">
-                <GlobalOutlined className="text-2xl text-accent" />
-                <div>
-                  <h2 className="text-2xl font-semibold tracking-tight text-foreground md:text-3xl">
-                    视频源配置
-                  </h2>
-                </div>
+                <GlobalOutlined className="text-xl text-accent" />
+                <h2 className="text-xl font-semibold tracking-tight text-foreground md:text-2xl">
+                  视频源配置
+                </h2>
               </div>
-              <p className="max-w-3xl text-sm leading-7 text-default-600 md:text-base">
+              <p className="max-w-3xl text-sm leading-6 text-muted">
                 管理视频源基础信息、启用状态、成人资源标记、权重和检测结果。
               </p>
             </div>
@@ -1034,12 +1032,12 @@ export function VideoSourcePanel() {
                 <p className="text-sm font-medium text-foreground">
                   视频源统计
                 </p>
-                <p className="mt-1 text-xs leading-5 text-default-500">
+                <p className="mt-1 text-xs leading-5 text-muted">
                   当前视频源启用状态和接口有效性概览。
                 </p>
               </div>
             </div>
-            <p className="text-xs text-default-500 md:text-sm">
+            <p className="text-xs text-muted tabular-nums md:text-sm">
               最后更新时间 {formatLastUpdated(lastUpdated)}
             </p>
           </div>
@@ -1048,13 +1046,13 @@ export function VideoSourcePanel() {
             <div className="border-b border-(--ant-color-border) p-4 lg:border-b-0 lg:border-r">
               <div className="flex items-start justify-between gap-4">
                 <div>
-                  <p className="text-xs font-medium uppercase text-default-500">
+                  <p className="text-xs font-medium uppercase text-muted">
                     Source total
                   </p>
-                  <p className="mt-2 text-4xl font-semibold text-foreground">
+                  <p className="mt-2 text-4xl font-semibold text-foreground tabular-nums">
                     {sourceTotal}
                   </p>
-                  <p className="mt-2 text-sm text-default-500">视频源总数</p>
+                  <p className="mt-2 text-sm text-muted">视频源总数</p>
                 </div>
                 <span className="flex h-11 w-11 shrink-0 items-center justify-center rounded-lg bg-accent/10 text-accent">
                   <ApiOutlined className="text-lg" />
@@ -1075,7 +1073,7 @@ export function VideoSourcePanel() {
                 />
               </div>
 
-              <div className="mt-3 flex flex-wrap gap-x-4 gap-y-2 text-xs text-default-500">
+              <div className="mt-3 flex flex-wrap gap-x-4 gap-y-2 text-xs text-muted tabular-nums">
                 <span className="inline-flex items-center gap-1.5">
                   <span className="h-2 w-2 rounded-full bg-accent" />
                   启用 {enabledPercent}%
@@ -1094,7 +1092,7 @@ export function VideoSourcePanel() {
                     <span className="flex h-9 w-9 shrink-0 items-center justify-center rounded-lg bg-accent/10 text-accent">
                       {item.icon}
                     </span>
-                    <span className="text-xs font-medium text-default-500">
+                    <span className="text-xs font-medium text-muted tabular-nums">
                       {item.width}%
                     </span>
                   </div>
@@ -1103,11 +1101,11 @@ export function VideoSourcePanel() {
                       <p className="text-sm font-medium text-foreground">
                         {item.label}
                       </p>
-                      <p className="mt-1 text-xs text-default-500">
+                      <p className="mt-1 text-xs text-muted">
                         {item.helper}
                       </p>
                     </div>
-                    <span className="text-2xl font-semibold text-foreground">
+                    <span className="text-2xl font-semibold text-foreground tabular-nums">
                       {item.value}
                     </span>
                   </div>
@@ -1133,7 +1131,7 @@ export function VideoSourcePanel() {
               <p className="mb-0! text-sm font-medium text-foreground">
                 视频源列表
               </p>
-              <span className="text-sm text-default-500">
+              <span className="text-sm text-muted tabular-nums">
                 已选择 {selectedCount} 项
               </span>
             </div>
