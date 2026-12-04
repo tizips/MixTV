@@ -43,4 +43,27 @@ describe("ContentCarousel", () => {
     expect(html).toContain("text-muted");
     expect(html).not.toContain("text-gray-400");
   });
+
+  it("renders loading indicator and skeleton cards while loading", () => {
+    const html = renderToStaticMarkup(
+      <ContentCarousel
+        title="继续观看"
+        icon="play-circle-fill"
+        iconClass="text-red-500"
+        items={[continueWatchingItem]}
+        moreLink="/updates"
+        variant="continueWatching"
+        isLoading
+        skeletonCount={3}
+      />,
+    );
+
+    expect(html).toContain('aria-busy="true"');
+    expect(html).toContain("加载中...");
+    expect(html).toContain("animate-spin");
+    expect(html).toContain("animate-pulse");
+    expect(html.match(/data-testid="content-card-skeleton"/g)).toHaveLength(3);
+    expect(html).not.toContain(continueWatchingItem.title);
+    expect(html).not.toContain("查看更多");
+  });
 });

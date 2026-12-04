@@ -97,7 +97,10 @@ describe("HomepageShell", () => {
     expect(markup).toContain(env.NEXT_PUBLIC_SITE_NAME);
     expect(markup).toContain("欢迎");
     expect(markup).toContain(data.heroBanner[0].title);
-    expect(markup).not.toContain("继续观看");
+    expect(markup).toContain("继续观看");
+    expect(markup).toContain("加载中...");
+    expect(markup).toContain("animate-spin");
+    expect(markup).toContain('data-testid="content-card-skeleton"');
     expect(markup).toContain("min-h-screen");
     expect(markup).toContain("max-w-6xl");
     expect(markup).toContain("text-foreground");
@@ -247,6 +250,87 @@ describe("HomepageShell", () => {
       method: "DELETE",
     });
     expect(host.querySelector('a[href="/play?id=movie-1&source=alpha"]')).toBeNull();
+
+    act(() => {
+      root.unmount();
+    });
+  });
+
+  it("shows loading skeleton while continue watching history is pending and renders items once resolved", async () => {
+    let resolveHistory: ((response: Response) => void) | undefined;
+    fetchMock.mockImplementationOnce(
+      () =>
+        new Promise<Response>((resolve) => {
+          resolveHistory = resolve;
+        }),
+    );
+
+    const data = await getHomepageData();
+    const { host, root } = renderHomepageShell(data);
+
+    expect(host.textContent).toContain("继续观看");
+    expect(host.textContent).toContain("加载中...");
+    expect(host.querySelector(".animate-spin")).not.toBeNull();
+    expect(host.querySelectorAll('[data-testid="content-card-skeleton"]')).toHaveLength(5);
+
+    await act(async () => {
+      resolveHistory?.(historyResponse());
+      await flushPromises();
+    });
+
+    expect(host.textContent).not.toContain("加载中...");
+    expect(host.querySelectorAll('[data-testid="content-card-skeleton"]')).toHaveLength(0);
+    expect(host.querySelector('a[href="/play?id=movie-1&source=alpha"]')).not.toBeNull();
+
+    act(() => {
+      root.unmount();
+    });
+  });
+
+  it("hides the continue watching section after loading resolves empty or fails", async () => {
+    fetchMock.mockImplementationOnce(async () => historyResponse([]));
+    const data = await getHomepageData();
+    const emptyRender = renderHomepageShell(data);
+
+    await act(async () => {
+      await flushPromises();
+    });
+
+    expect(emptyRender.host.textContent).not.toContain("继续观看");
+    expect(emptyRender.host.querySelectorAll('[data-testid="content-card-skeleton"]')).toHaveLength(0);
+
+    act(() => {
+      emptyRender.root.unmount();
+    });
+
+    fetchMock.mockImplementationOnce(async () => {
+      throw new Error("Network error");
+    });
+    const failedRender = renderHomepageShell(data);
+
+    await act(async () => {
+      await flushPromises();
+    });
+
+    expect(failedRender.host.textContent).not.toContain("继续观看");
+    expect(failedRender.host.querySelectorAll('[data-testid="content-card-skeleton"]')).toHaveLength(0);
+
+    act(() => {
+      failedRender.root.unmount();
+    });
+  });
+
+  it("does not show continue watching loading state when disabled in config", async () => {
+    const data = await getHomepageData({
+      ...defaultHomepageConfig,
+      showContinueWatching: false,
+    });
+    const { host, root } = renderHomepageShell(data);
+
+    expect(host.textContent).not.toContain("继续观看");
+    expect(host.textContent).not.toContain("加载中...");
+    expect(host.querySelectorAll('[data-testid="content-card-skeleton"]')).toHaveLength(0);
+    expect(fetchMock).not.toHaveBeenCalled();
 
     act(() => {
       root.unmount();

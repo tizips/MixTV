@@ -48,10 +48,13 @@ describe("HomePage", () => {
     expect(html).toContain(env.NEXT_PUBLIC_SITE_NAME);
   });
 
-  it("does not render the continue watching placeholder on the server", async () => {
+  it("renders the continue watching loading placeholder on the server when enabled", async () => {
     const html = renderToStaticMarkup(await HomePage());
 
-    expect(html).not.toContain("继续观看");
+    expect(html).toContain("继续观看");
+    expect(html).toContain("加载中...");
+    expect(html).toContain('data-testid="content-card-skeleton"');
+    expect(html).not.toContain("/play?");
     expect(html).not.toContain("焦点轮播");
     expect(html).not.toContain("即将上线");
     expect(html).not.toContain("热门电影");

@@ -114,6 +114,15 @@ export function loadContinueWatching() {
 
 export function HomepageShell({ data, userName }: HomepageShellProps) {
   const [isLoading] = useState(false);
+  const initialContinueWatchingSection = data.sections.find(
+    (section) => section.key === "continueWatching",
+  );
+  const [isContinueWatchingLoading, setIsContinueWatchingLoading] = useState(
+    Boolean(
+      initialContinueWatchingSection &&
+        initialContinueWatchingSection.items.length === 0,
+    ),
+  );
   const [sections, setSections] = useState(data.sections);
   const [favoriteIds, setFavoriteIds] = useState<Set<string>>(() => new Set());
   const [favoritingIds, setFavoritingIds] = useState<Set<string>>(
@@ -161,6 +170,13 @@ export function HomepageShell({ data, userName }: HomepageShellProps) {
         if (!isActive) {
           return;
         }
+      })
+      .finally(() => {
+        if (!isActive) {
+          return;
+        }
+
+        setIsContinueWatchingLoading(false);
       });
 
     return () => {
@@ -318,8 +334,18 @@ export function HomepageShell({ data, userName }: HomepageShellProps) {
       )}
 
       <div className="space-y-8">
-        {sections.map((section) =>
-          section.items.length > 0 ? (
+        {sections.map((section) => {
+          const isContinueWatching = section.key === "continueWatching";
+          const isSectionLoading =
+            isContinueWatching &&
+            isContinueWatchingLoading &&
+            section.items.length === 0;
+
+          if (section.items.length === 0 && !isSectionLoading) {
+            return null;
+          }
+
+          return (
             <ContentCarousel
               key={section.key}
               title={section.title}
@@ -327,25 +353,18 @@ export function HomepageShell({ data, userName }: HomepageShellProps) {
               iconClass={section.iconClass}
               items={section.items}
               moreLink={section.moreLink}
-              variant={
-                section.key === "continueWatching"
-                  ? "continueWatching"
-                  : "default"
-              }
+              variant={isContinueWatching ? "continueWatching" : "default"}
+              isLoading={isSectionLoading}
               favoriteIds={favoriteItemIds}
               favoritingIds={favoritingItemIds}
               deletingIds={deletingItemIds}
-              onFavorite={
-                section.key === "continueWatching" ? toggleFavorite : undefined
-              }
+              onFavorite={isContinueWatching ? toggleFavorite : undefined}
               onDelete={
-                section.key === "continueWatching"
-                  ? deleteContinueWatchingItem
-                  : undefined
+                isContinueWatching ? deleteContinueWatchingItem : undefined
               }
             />
-          ) : null,
-        )}
+          );
+        })}
       </div>
     </div>
   );
