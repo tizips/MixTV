@@ -1,11 +1,16 @@
 "use client";
 
 import {
+  CheckOutlined,
   ClockCircleOutlined,
   CloudDownloadOutlined,
+  CopyOutlined,
   DeleteOutlined,
   HeartFilled,
   HeartOutlined,
+  KeyOutlined,
+  LinkOutlined,
+  ReloadOutlined,
   TableOutlined,
   BarsOutlined,
   PlayCircleFilled,
@@ -44,6 +49,33 @@ type MediaSearchSseEvent =
   | { event: "complete"; data: { completed: number; total: number } }
   | { event: "error"; data: { message?: string } };
 
+type CloudSearchSseEvent =
+  | {
+      event: "start";
+      data: {
+        total?: number;
+        driveTypes?: Array<{ key: string; label: string }>;
+      };
+    }
+  | {
+      event: "result";
+      data: {
+        driveType?: string | null;
+        driveLabel?: string | null;
+        items?: unknown[];
+        completed?: number;
+        total?: number;
+        error?: string;
+      };
+    }
+  | { event: "complete"; data: CloudSearchApiResponse }
+  | { event: "error"; data: { message?: string } };
+
+type SseEventEnvelope = {
+  event: "start" | "result" | "complete" | "error";
+  data: unknown;
+};
+
 type SearchHistoryApiResponse = {
   history?: unknown;
 };
@@ -64,6 +96,32 @@ type SearchResult = {
   remarks: string;
   quality?: string;
   sourceTotal: number;
+};
+
+type CloudSearchItem = {
+  id: string;
+  driveType: string;
+  driveLabel: string;
+  title: string;
+  url: string;
+  password: string;
+  datetime: string;
+  source: string;
+  images: string[];
+};
+
+type CloudSearchDriveGroup = {
+  key: string;
+  label: string;
+  count: number;
+};
+
+type CloudSearchApiResponse = {
+  query?: unknown;
+  total?: unknown;
+  items?: unknown;
+  driveTypes?: unknown;
+  message?: unknown;
 };
 
 const searchTypes: Array<{
@@ -143,7 +201,152 @@ function createPlayHref(result: SearchResult) {
   return `/play?source=${encodeURIComponent(result.resourceKey)}&id=${encodeURIComponent(result.resourceId)}`;
 }
 
-function parseSseBlock(block: string): MediaSearchSseEvent | null {
+function isSafeCloudUrl(url: string) {
+  try {
+    const parsed = new URL(url);
+    return (
+      parsed.protocol === "http:" ||
+      parsed.protocol === "https:" ||
+      parsed.protocol === "magnet:" ||
+      parsed.protocol === "ed2k:"
+    );
+  } catch {
+    return false;
+  }
+}
+
+function formatCloudDate(value: string) {
+  const trimmed = value.trim();
+
+  if (!trimmed) {
+    return "";
+  }
+
+  const timestamp = Date.parse(trimmed);
+
+  if (Number.isNaN(timestamp)) {
+    return trimmed;
+  }
+
+  const date = new Date(timestamp);
+  const year = date.getFullYear();
+  const month = String(date.getMonth() + 1).padStart(2, "0");
+  const day = String(date.getDate()).padStart(2, "0");
+
+  return `${year}-${month}-${day}`;
+}
+
+function normalizeCloudItems(rawItems: unknown): CloudSearchItem[] {
+  if (!Array.isArray(rawItems)) {
+    return [];
+  }
+
+  return rawItems.flatMap((entry) => {
+    if (!entry || typeof entry !== "object" || Array.isArray(entry)) {
+      return [];
+    }
+
+    const item = entry as Record<string, unknown>;
+
+    if (typeof item.url !== "string" || !item.url.trim()) {
+      return [];
+    }
+
+    const driveType =
+      typeof item.driveType === "string" ? item.driveType : "other";
+    const driveLabel =
+      typeof item.driveLabel === "string" ? item.driveLabel : "其他";
+    const url = item.url.trim();
+
+    return [
+      {
+        id: typeof item.id === "string" ? item.id : `${driveType}:${url}`,
+        driveType,
+        driveLabel,
+        title:
+          typeof item.title === "string" && item.title.trim()
+            ? item.title.trim()
+            : url,
+        url,
+        password:
+          typeof item.password === "string" ? item.password.trim() : "",
+        datetime:
+          typeof item.datetime === "string" ? item.datetime.trim() : "",
+        source: typeof item.source === "string" ? item.source.trim() : "",
+        images: Array.isArray(item.images)
+          ? item.images.filter(
+              (image): image is string => typeof image === "string",
+            )
+          : [],
+      },
+    ];
+  });
+}
+
+function buildCloudDriveGroups(
+  items: CloudSearchItem[],
+): CloudSearchDriveGroup[] {
+  const groups = new Map<string, CloudSearchDriveGroup>();
+
+  for (const item of items) {
+    const existing = groups.get(item.driveType);
+    if (existing) {
+      existing.count += 1;
+    } else {
+      groups.set(item.driveType, {
+        key: item.driveType,
+        label: item.driveLabel,
+        count: 1,
+      });
+    }
+  }
+
+  return Array.from(groups.values()).sort((a, b) => b.count - a.count);
+}
+
+function normalizeCloudSearchResponse(payload: unknown): {
+  items: CloudSearchItem[];
+  driveTypes: CloudSearchDriveGroup[];
+} {
+  if (!payload || typeof payload !== "object" || Array.isArray(payload)) {
+    return { items: [], driveTypes: [] };
+  }
+
+  const raw = payload as CloudSearchApiResponse;
+  const items = normalizeCloudItems(raw.items);
+
+  const driveTypes: CloudSearchDriveGroup[] = Array.isArray(raw.driveTypes)
+    ? raw.driveTypes.flatMap((entry) => {
+        if (!entry || typeof entry !== "object" || Array.isArray(entry)) {
+          return [];
+        }
+
+        const group = entry as Record<string, unknown>;
+
+        if (
+          typeof group.key !== "string" ||
+          typeof group.label !== "string" ||
+          typeof group.count !== "number"
+        ) {
+          return [];
+        }
+
+        return [
+          {
+            key: group.key,
+            label: group.label,
+            count: group.count,
+          },
+        ];
+      })
+    : buildCloudDriveGroups(items);
+
+  return { items, driveTypes };
+}
+
+function parseSseBlock<TEvent extends SseEventEnvelope>(
+  block: string,
+): TEvent | null {
   let event = "message";
   const dataLines: string[] = [];
 
@@ -168,7 +371,7 @@ function parseSseBlock(block: string): MediaSearchSseEvent | null {
       event === "complete" ||
       event === "error"
     ) {
-      return { event, data } as MediaSearchSseEvent;
+      return { event, data } as TEvent;
     }
   } catch {
     return null;
@@ -177,15 +380,15 @@ function parseSseBlock(block: string): MediaSearchSseEvent | null {
   return null;
 }
 
-function readSseEvents(buffer: string) {
-  const events: MediaSearchSseEvent[] = [];
+function readSseEvents<TEvent extends SseEventEnvelope>(buffer: string) {
+  const events: TEvent[] = [];
   let remaining = buffer;
   let separatorIndex = remaining.indexOf("\n\n");
 
   while (separatorIndex >= 0) {
     const block = remaining.slice(0, separatorIndex).trimEnd();
     remaining = remaining.slice(separatorIndex + 2);
-    const event = parseSseBlock(block);
+    const event = parseSseBlock<TEvent>(block);
 
     if (event) {
       events.push(event);
@@ -244,7 +447,7 @@ function FavoriteButton({
   return (
     <button
       aria-label={`${isFavorited ? "取消收藏" : "收藏"} ${result.title}`}
-      className="absolute bottom-2.5 right-2.5 z-20 grid h-6 w-6 cursor-pointer place-items-center rounded-full bg-transparent text-sm text-white/95 opacity-0 transition duration-200 hover:scale-110 hover:text-red-500 group-hover:opacity-100 focus-visible:opacity-100 focus-visible:outline-none focus-visible:text-red-500"
+      className="absolute bottom-2.5 right-2.5 z-20 grid h-7 w-7 cursor-pointer place-items-center rounded-full bg-black/35 text-sm text-white/95 opacity-0 ring-1 ring-white/25 backdrop-blur-md transition duration-200 hover:scale-110 hover:text-red-500 group-hover:opacity-100 focus-visible:opacity-100 focus-visible:outline-none focus-visible:text-red-500"
       disabled={isPending}
       type="button"
       onClick={() => onToggle(result)}
@@ -338,7 +541,7 @@ function SearchResultItem({
 
   if (viewMode === "grid") {
     return (
-      <article className="group grid min-w-0 content-start overflow-hidden rounded-xl bg-surface/80 text-left shadow-sm transition duration-300 hover:-translate-y-1 hover:bg-surface hover:shadow-md">
+      <article className="liquid-glass liquid-glass-interactive group grid min-w-0 content-start overflow-hidden rounded-2xl text-left hover:-translate-y-1">
         <div className="relative aspect-2/3 overflow-hidden bg-surface-secondary">
           <Link
             aria-label={`播放 ${result.title}`}
@@ -390,7 +593,7 @@ function SearchResultItem({
   }
 
   return (
-    <article className="group grid w-full grid-cols-[5.25rem_minmax(0,1fr)] items-start gap-3 rounded-2xl bg-surface/80 p-3 text-left shadow-sm transition duration-300 hover:-translate-y-0.5 hover:bg-surface hover:shadow-md sm:grid-cols-[6rem_minmax(0,1fr)_3rem] sm:items-center">
+    <article className="liquid-glass liquid-glass-interactive group grid w-full grid-cols-[5.25rem_minmax(0,1fr)] items-start gap-3 rounded-2xl p-3 text-left hover:-translate-y-0.5 sm:grid-cols-[6rem_minmax(0,1fr)_3rem] sm:items-center">
       <div className="relative h-32 w-21 overflow-hidden rounded-xl bg-surface-secondary ring-1 ring-default-200/80 sm:h-36 sm:w-24">
         <Link
           aria-label={`播放 ${result.title}`}
@@ -460,7 +663,7 @@ function SearchHistoryPanel({
   onSearch: (keyword: string) => void;
 }) {
   return (
-    <div className="grid gap-4 rounded-xl bg-surface p-4 shadow-sm md:p-5">
+    <div className="liquid-glass grid gap-4 rounded-2xl p-4 md:p-5">
       <div className="flex flex-wrap items-end justify-between gap-3">
         <div>
           <h1 className="text-2xl font-semibold tracking-normal text-foreground">
@@ -468,7 +671,7 @@ function SearchHistoryPanel({
           </h1>
           <p className="mt-1 text-sm text-default-600">点击关键词直接搜索。</p>
         </div>
-        <span className="rounded-full bg-default-100 px-3 py-1 text-xs font-medium text-default-600">
+        <span className="liquid-glass-subtle rounded-full px-3 py-1 text-xs font-medium text-default-600">
           {keywords.length} 条
         </span>
       </div>
@@ -478,7 +681,7 @@ function SearchHistoryPanel({
           {keywords.map((keyword) => (
             <article
               key={keyword}
-              className="group grid min-w-0 grid-cols-[1.75rem_minmax(0,1fr)_1.75rem] items-center gap-2 rounded-xl bg-surface-secondary/70 px-2.5 py-2 text-left shadow-sm transition duration-200 hover:-translate-y-0.5 hover:bg-surface-secondary hover:shadow-md"
+              className="liquid-glass-subtle liquid-glass-interactive group grid min-w-0 grid-cols-[1.75rem_minmax(0,1fr)_1.75rem] items-center gap-2 rounded-xl px-2.5 py-2 text-left hover:-translate-y-0.5"
             >
               <button
                 aria-label={`搜索 ${keyword}`}
@@ -509,7 +712,7 @@ function SearchHistoryPanel({
           ))}
         </div>
       ) : (
-        <div className="grid min-h-44 place-items-center rounded-2xl border border-dashed border-default-200 bg-background/50 p-8 text-center">
+        <div className="liquid-glass-subtle grid min-h-44 place-items-center rounded-2xl border-dashed p-8 text-center">
           <div className="grid justify-items-center gap-3">
             <span className="grid h-12 w-12 place-items-center rounded-full bg-default-100 text-xl text-default-500">
               <ClockCircleOutlined />
@@ -620,6 +823,90 @@ function VirtualizedResults({
   );
 }
 
+function CloudSearchResultItem({
+  copiedKey,
+  item,
+  onCopy,
+}: {
+  copiedKey: string | null;
+  item: CloudSearchItem;
+  onCopy: (key: string, value: string) => void;
+}) {
+  const formattedDate = formatCloudDate(item.datetime);
+  const linkCopyKey = `url:${item.id}`;
+  const passwordCopyKey = `pwd:${item.id}`;
+  const isLinkCopied = copiedKey === linkCopyKey;
+  const isPasswordCopied = copiedKey === passwordCopyKey;
+  const canOpenLink = isSafeCloudUrl(item.url);
+
+  return (
+    <article className="group flex flex-col gap-3 px-4 py-3.5 text-left transition-colors hover:bg-default-100/40 sm:flex-row sm:items-center sm:justify-between sm:gap-4">
+      <div className="grid min-w-0 flex-1 gap-1.5">
+        <div className="flex min-w-0 items-start gap-2.5">
+          <span className="mt-0.5 inline-flex shrink-0 items-center rounded-md bg-default-100/80 px-2 py-0.5 text-xs font-medium text-default-600 ring-1 ring-default-200/60">
+            {item.driveLabel}
+          </span>
+          {canOpenLink ? (
+            <a
+              className="line-clamp-2 min-w-0 break-words text-sm font-medium leading-6 text-foreground transition-colors hover:text-accent sm:text-base"
+              href={item.url}
+              rel="noopener noreferrer"
+              target="_blank"
+            >
+              {item.title}
+            </a>
+          ) : (
+            <h3 className="line-clamp-2 min-w-0 break-words text-sm font-medium leading-6 text-foreground sm:text-base">
+              {item.title}
+            </h3>
+          )}
+        </div>
+        {formattedDate || item.password ? (
+          <div className="flex flex-wrap items-center gap-2.5 text-xs text-default-400">
+            {formattedDate ? <span>{formattedDate}</span> : null}
+            {item.password ? (
+              <button
+                aria-label={`复制提取码 ${item.password}`}
+                className="inline-flex cursor-pointer items-center gap-1 rounded-md bg-default-100/70 px-2 py-0.5 font-mono text-xs text-default-600 transition hover:bg-default-200/70 hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent"
+                type="button"
+                onClick={() => onCopy(passwordCopyKey, item.password)}
+              >
+                {isPasswordCopied ? <CheckOutlined /> : <KeyOutlined />}
+                <span>提取码: {item.password}</span>
+                {isPasswordCopied ? (
+                  <span className="text-accent">已复制</span>
+                ) : null}
+              </button>
+            ) : null}
+          </div>
+        ) : null}
+      </div>
+      <div className="flex shrink-0 items-center gap-2 sm:justify-end">
+        <Button
+          aria-label={`复制链接 ${item.title}`}
+          size="small"
+          icon={isLinkCopied ? <CheckOutlined /> : <CopyOutlined />}
+          onClick={() => onCopy(linkCopyKey, item.url)}
+        >
+          {isLinkCopied ? "已复制" : "复制链接"}
+        </Button>
+        {canOpenLink ? (
+          <a
+            aria-label={`打开链接 ${item.title}`}
+            className="inline-flex h-6 items-center gap-1 rounded-md bg-accent px-2.5 text-xs font-medium text-accent-foreground transition hover:opacity-90 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent"
+            href={item.url}
+            rel="noopener noreferrer"
+            target="_blank"
+          >
+            <LinkOutlined />
+            <span>打开</span>
+          </a>
+        ) : null}
+      </div>
+    </article>
+  );
+}
+
 export function SearchPageShell() {
   const [searchType, setSearchType] = useState<SearchType>(() => {
     const type = getUrlSearchParams().get("type");
@@ -627,12 +914,21 @@ export function SearchPageShell() {
   });
   const [queryInput, setQueryInput] = useState("");
   const [activeQuery, setActiveQuery] = useState("");
-  const [searchRequestId, setSearchRequestId] = useState(0);
+  const [mediaRequestId, setMediaRequestId] = useState(0);
+  const [cloudRequestId, setCloudRequestId] = useState(0);
   const [streamStatus, setStreamStatus] = useState<SearchStreamStatus>("idle");
   const [streamedResults, setStreamedResults] = useState<SearchResult[]>([]);
   const [completedSources, setCompletedSources] = useState(0);
   const [totalSources, setTotalSources] = useState(0);
   const [streamError, setStreamError] = useState("");
+  const [cloudStatus, setCloudStatus] = useState<SearchStreamStatus>("idle");
+  const [cloudResults, setCloudResults] = useState<CloudSearchItem[]>([]);
+  const [cloudDriveTypes, setCloudDriveTypes] = useState<CloudSearchDriveGroup[]>([]);
+  const [cloudCompletedDrives, setCloudCompletedDrives] = useState(0);
+  const [cloudTotalDrives, setCloudTotalDrives] = useState(0);
+  const [selectedDriveType, setSelectedDriveType] = useState("all");
+  const [cloudError, setCloudError] = useState("");
+  const [copiedKey, setCopiedKey] = useState<string | null>(null);
   const [searchHistory, setSearchHistory] = useState<string[]>([]);
   const [favoritedKeys, setFavoritedKeys] = useState<Set<string>>(
     () => new Set(),
@@ -645,10 +941,15 @@ export function SearchPageShell() {
     return isViewMode(view) ? view : "grid";
   });
 
+  const lastSettledMediaKeyRef = useRef("");
+  const lastSettledCloudKeyRef = useRef("");
+  const copyTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+
   const hasSearched = activeQuery.trim().length > 0;
   const baseResults = streamedResults;
   const isStreaming = streamStatus === "searching";
-  const resultResetKey = `${searchType}-${activeQuery}-${searchRequestId}`;
+  const isCloudSearching = cloudStatus === "searching";
+  const resultResetKey = `${searchType}-${activeQuery}-${mediaRequestId}`;
 
   useEffect(() => {
     let isCurrent = true;
@@ -664,7 +965,17 @@ export function SearchPageShell() {
     };
   }, []);
 
+  useEffect(() => {
+    return () => {
+      if (copyTimerRef.current) {
+        clearTimeout(copyTimerRef.current);
+      }
+    };
+  }, []);
+
   function clearSearch() {
+    lastSettledMediaKeyRef.current = "";
+    lastSettledCloudKeyRef.current = "";
     setQueryInput("");
     setActiveQuery("");
     setStreamStatus("idle");
@@ -672,6 +983,14 @@ export function SearchPageShell() {
     setCompletedSources(0);
     setTotalSources(0);
     setStreamError("");
+    setCloudStatus("idle");
+    setCloudResults([]);
+    setCloudDriveTypes([]);
+    setCloudCompletedDrives(0);
+    setCloudTotalDrives(0);
+    setSelectedDriveType("all");
+    setCloudError("");
+    setCopiedKey(null);
     setFavoritedKeys(new Set());
     setPendingFavoriteKeys(new Set());
   }
@@ -679,7 +998,13 @@ export function SearchPageShell() {
   useEffect(() => {
     const normalizedQuery = activeQuery.trim();
 
-    if (!normalizedQuery) {
+    if (!normalizedQuery || searchType !== "media") {
+      return;
+    }
+
+    const fetchKey = `${normalizedQuery}:${mediaRequestId}`;
+
+    if (lastSettledMediaKeyRef.current === fetchKey) {
       return;
     }
 
@@ -719,7 +1044,7 @@ export function SearchPageShell() {
           }
 
           buffer += decoder.decode(value, { stream: true });
-          const parsed = readSseEvents(buffer);
+          const parsed = readSseEvents<MediaSearchSseEvent>(buffer);
           buffer = parsed.remaining;
 
           for (const event of parsed.events) {
@@ -762,6 +1087,7 @@ export function SearchPageShell() {
         setStreamStatus((current) =>
           current === "searching" ? "complete" : current,
         );
+        lastSettledMediaKeyRef.current = fetchKey;
       } catch (error) {
         if (controller.signal.aborted) {
           return;
@@ -771,6 +1097,7 @@ export function SearchPageShell() {
         setStreamError(
           error instanceof Error ? error.message : "搜索失败，请稍后重试",
         );
+        lastSettledMediaKeyRef.current = fetchKey;
       }
     }
 
@@ -779,11 +1106,173 @@ export function SearchPageShell() {
     return () => {
       controller.abort();
     };
-  }, [activeQuery, searchRequestId]);
+  }, [activeQuery, mediaRequestId, searchType]);
+
+  useEffect(() => {
+    const normalizedQuery = activeQuery.trim();
+
+    if (!normalizedQuery || searchType !== "cloud") {
+      return;
+    }
+
+    const fetchKey = `${normalizedQuery}:${cloudRequestId}`;
+
+    if (lastSettledCloudKeyRef.current === fetchKey) {
+      return;
+    }
+
+    const controller = new AbortController();
+
+    async function loadCloudSearchResults() {
+      try {
+        setCloudStatus("searching");
+        setCloudResults([]);
+        setCloudDriveTypes([]);
+        setCloudCompletedDrives(0);
+        setCloudTotalDrives(0);
+        setSelectedDriveType("all");
+        setCloudError("");
+
+        const response = await fetch(
+          `/api/search/cloud?q=${encodeURIComponent(normalizedQuery)}`,
+          {
+            headers: { Accept: "text/event-stream" },
+            signal: controller.signal,
+          },
+        );
+
+        const contentType = response.headers.get("content-type") ?? "";
+
+        if (!response.ok) {
+          let payload: unknown = null;
+
+          try {
+            payload = (await response.json()) as unknown;
+          } catch {
+            payload = null;
+          }
+
+          const message =
+            payload &&
+            typeof payload === "object" &&
+            !Array.isArray(payload) &&
+            typeof (payload as CloudSearchApiResponse).message === "string" &&
+            (payload as CloudSearchApiResponse).message
+              ? String((payload as CloudSearchApiResponse).message)
+              : "网盘搜索请求失败，请稍后重试";
+          throw new Error(message);
+        }
+
+        if (contentType.includes("text/event-stream") && response.body) {
+          const reader = response.body.getReader();
+          const decoder = new TextDecoder();
+          const itemsByKey = new Map<string, CloudSearchItem>();
+          let buffer = "";
+
+          for (;;) {
+            const { done, value } = await reader.read();
+
+            if (done) {
+              break;
+            }
+
+            buffer += decoder.decode(value, { stream: true });
+            const parsed = readSseEvents<CloudSearchSseEvent>(buffer);
+            buffer = parsed.remaining;
+
+            for (const event of parsed.events) {
+              if (event.event === "start") {
+                setCloudTotalDrives(
+                  typeof event.data.total === "number" ? event.data.total : 0,
+                );
+                continue;
+              }
+
+              if (event.event === "result") {
+                if (typeof event.data.completed === "number") {
+                  setCloudCompletedDrives(event.data.completed);
+                }
+                if (typeof event.data.total === "number") {
+                  setCloudTotalDrives(event.data.total);
+                }
+
+                const batchItems = normalizeCloudItems(event.data.items);
+
+                if (batchItems.length > 0) {
+                  for (const item of batchItems) {
+                    itemsByKey.set(`${item.driveType}:${item.url}`, item);
+                  }
+                  const nextItems = Array.from(itemsByKey.values());
+                  setCloudResults(nextItems);
+                  setCloudDriveTypes(buildCloudDriveGroups(nextItems));
+                }
+                continue;
+              }
+
+              if (event.event === "complete") {
+                if (itemsByKey.size === 0) {
+                  const normalized = normalizeCloudSearchResponse(event.data);
+                  setCloudResults(normalized.items);
+                  setCloudDriveTypes(normalized.driveTypes);
+                }
+                setCloudStatus("complete");
+                continue;
+              }
+
+              if (event.event === "error") {
+                throw new Error(
+                  event.data.message || "网盘搜索失败，请稍后重试",
+                );
+              }
+            }
+          }
+
+          setCloudStatus((current) =>
+            current === "searching" ? "complete" : current,
+          );
+          lastSettledCloudKeyRef.current = fetchKey;
+          return;
+        }
+
+        const payload = (await response.json()) as unknown;
+        const normalized = normalizeCloudSearchResponse(payload);
+        setCloudResults(normalized.items);
+        setCloudDriveTypes(normalized.driveTypes);
+        setCloudCompletedDrives(1);
+        setCloudTotalDrives(1);
+        setCloudStatus("complete");
+        lastSettledCloudKeyRef.current = fetchKey;
+      } catch (error) {
+        if (controller.signal.aborted) {
+          return;
+        }
+
+        setCloudStatus("complete");
+        setCloudError(
+          error instanceof Error ? error.message : "网盘搜索失败，请稍后重试",
+        );
+        lastSettledCloudKeyRef.current = fetchKey;
+      }
+    }
+
+    void loadCloudSearchResults();
+
+    return () => {
+      controller.abort();
+    };
+  }, [activeQuery, cloudRequestId, searchType]);
 
   const visibleResults = useMemo(() => {
     return baseResults;
   }, [baseResults]);
+
+  const visibleCloudResults = useMemo(() => {
+    if (selectedDriveType === "all") {
+      return cloudResults;
+    }
+
+    return cloudResults.filter((item) => item.driveType === selectedDriveType);
+  }, [cloudResults, selectedDriveType]);
 
   function runSearch(keyword = queryInput) {
     const normalizedKeyword = keyword.trim();
@@ -792,20 +1281,86 @@ export function SearchPageShell() {
       return;
     }
 
+    const isNewKeyword = normalizedKeyword !== activeQuery.trim();
+
     setQueryInput(normalizedKeyword);
     setActiveQuery(normalizedKeyword);
     setSearchHistory((currentHistory) => [
       normalizedKeyword,
       ...currentHistory.filter((keyword) => keyword !== normalizedKeyword),
     ]);
-    setStreamStatus("searching");
-    setStreamedResults([]);
-    setCompletedSources(0);
-    setTotalSources(0);
-    setStreamError("");
-    setFavoritedKeys(new Set());
-    setPendingFavoriteKeys(new Set());
-    setSearchRequestId((value) => value + 1);
+
+    if (searchType === "media") {
+      lastSettledMediaKeyRef.current = "";
+      setStreamStatus("searching");
+      setStreamedResults([]);
+      setCompletedSources(0);
+      setTotalSources(0);
+      setStreamError("");
+      setFavoritedKeys(new Set());
+      setPendingFavoriteKeys(new Set());
+      setMediaRequestId((value) => value + 1);
+
+      if (isNewKeyword) {
+        lastSettledCloudKeyRef.current = "";
+        setCloudStatus("idle");
+        setCloudResults([]);
+        setCloudDriveTypes([]);
+        setCloudCompletedDrives(0);
+        setCloudTotalDrives(0);
+        setSelectedDriveType("all");
+        setCloudError("");
+      }
+      return;
+    }
+
+    lastSettledCloudKeyRef.current = "";
+    setCloudStatus("searching");
+    setCloudResults([]);
+    setCloudDriveTypes([]);
+    setCloudCompletedDrives(0);
+    setCloudTotalDrives(0);
+    setSelectedDriveType("all");
+    setCloudError("");
+    setCloudRequestId((value) => value + 1);
+
+    if (isNewKeyword) {
+      lastSettledMediaKeyRef.current = "";
+      setStreamStatus("idle");
+      setStreamedResults([]);
+      setCompletedSources(0);
+      setTotalSources(0);
+      setStreamError("");
+      setFavoritedKeys(new Set());
+      setPendingFavoriteKeys(new Set());
+    }
+  }
+
+  function retryCloudSearch() {
+    if (!activeQuery.trim()) {
+      return;
+    }
+
+    lastSettledCloudKeyRef.current = "";
+    setCloudError("");
+    setCloudRequestId((value) => value + 1);
+  }
+
+  async function copyCloudValue(key: string, value: string) {
+    try {
+      await navigator.clipboard?.writeText(value);
+      setCopiedKey(key);
+
+      if (copyTimerRef.current) {
+        clearTimeout(copyTimerRef.current);
+      }
+
+      copyTimerRef.current = setTimeout(() => {
+        setCopiedKey((current) => (current === key ? null : current));
+      }, 2000);
+    } catch {
+      // Clipboard API may be unavailable in restricted contexts or test environments.
+    }
   }
 
   async function deleteHistoryKeyword(keyword: string) {
@@ -891,7 +1446,7 @@ export function SearchPageShell() {
 
   return (
     <section className="min-h-screen w-full px-4 py-6 text-foreground md:px-6 lg:px-8">
-      <div className="mx-auto grid w-full max-w-400 content-start gap-8">
+      <div className="mx-auto grid w-full max-w-6xl content-start gap-6">
         <form
           className="mx-auto grid w-full max-w-4xl gap-4 md:mt-2"
           onSubmit={(event) => {
@@ -899,7 +1454,7 @@ export function SearchPageShell() {
             runSearch();
           }}
         >
-          <div className="mx-auto flex w-fit flex-wrap justify-center gap-2 rounded-xl bg-surface/80 px-4 py-2 shadow-sm">
+          <div className="liquid-glass-elevated mx-auto flex w-fit flex-wrap justify-center gap-2 rounded-2xl px-3 py-2">
             {searchTypes.map((type) => {
               const Icon = type.Icon;
 
@@ -919,9 +1474,9 @@ export function SearchPageShell() {
           </div>
           <label className="mx-auto grid w-full max-w-3xl">
             <span className="sr-only">搜索关键词</span>
-            <span className="grid grid-cols-[minmax(0,1fr)_auto_auto] overflow-hidden rounded-2xl bg-surface shadow-sm transition focus-within:shadow-md">
+            <span className="liquid-glass-elevated grid grid-cols-[minmax(0,1fr)_auto_auto] overflow-hidden rounded-2xl transition-shadow focus-within:ring-2 focus-within:ring-accent/35">
               <input
-                className="h-14 min-w-0 bg-transparent px-5 text-base text-foreground outline-none placeholder:text-default-400"
+                className="h-14 min-w-0 bg-transparent px-5 text-base text-foreground outline-none placeholder:text-muted"
                 autoComplete="off"
                 name="q"
                 value={queryInput}
@@ -931,7 +1486,7 @@ export function SearchPageShell() {
               {queryInput ? (
                 <button
                   aria-label="清除搜索关键词"
-                  className="grid h-14 w-11 cursor-pointer place-items-center bg-transparent text-base text-default-400 transition hover:text-foreground focus-visible:outline-none focus-visible:text-accent"
+                  className="grid h-14 w-11 cursor-pointer place-items-center bg-transparent text-base text-muted transition hover:text-foreground focus-visible:outline-none focus-visible:text-accent"
                   type="button"
                   onClick={clearSearch}
                 >
@@ -939,7 +1494,7 @@ export function SearchPageShell() {
                 </button>
               ) : null}
               <Button
-                className="h-14 w-28"
+                className="h-14 w-28 rounded-none rounded-r-2xl"
                 htmlType="submit"
                 type="primary"
                 icon={<SearchOutlined />}
@@ -952,8 +1507,14 @@ export function SearchPageShell() {
 
         <div className="grid gap-4">
           {hasSearched ? (
-            <div className="grid gap-5">
-              <div className="relative overflow-hidden rounded-xl bg-surface/80 p-4 shadow-sm md:p-5">
+            <div
+              className={
+                searchType === "cloud"
+                  ? "mx-auto grid w-full max-w-5xl gap-4"
+                  : "grid gap-5"
+              }
+            >
+              <div className="liquid-glass relative overflow-hidden rounded-2xl p-4 md:p-5">
                 <div className="pointer-events-none absolute inset-x-0 top-0 h-px bg-linear-to-r from-transparent via-accent/45 to-transparent" />
                 <div className="flex flex-wrap items-end justify-between gap-3">
                   <div className="min-w-0">
@@ -965,100 +1526,238 @@ export function SearchPageShell() {
                       <h1 className="truncate text-2xl font-semibold tracking-normal text-foreground">
                         {activeQuery}
                       </h1>
-                      {totalSources > 0 ? (
-                        <span className="pb-0.5 text-xs text-default-400">
-                          {isStreaming
-                            ? `正在搜索 ${completedSources}/${totalSources}`
-                            : `已完成 ${completedSources}/${totalSources}`}
+                      {searchType === "media" ? (
+                        totalSources > 0 ? (
+                          <span className="pb-0.5 text-xs text-muted tabular-nums">
+                            {isStreaming
+                              ? `正在搜索 ${completedSources}/${totalSources}`
+                              : `已完成 ${completedSources}/${totalSources}`}
+                          </span>
+                        ) : null
+                      ) : (
+                        <span className="pb-0.5 text-xs text-muted tabular-nums">
+                          {isCloudSearching
+                            ? `${
+                                cloudTotalDrives > 0
+                                  ? `正在搜索 ${cloudCompletedDrives}/${cloudTotalDrives}`
+                                  : "正在搜索网盘资源"
+                              }${cloudResults.length > 0 ? ` · 已找到 ${cloudResults.length} 条` : ""}`
+                            : selectedDriveType === "all"
+                              ? `共找到 ${cloudResults.length} 条`
+                              : `当前筛选 ${visibleCloudResults.length} / ${cloudResults.length} 条`}
                         </span>
-                      ) : null}
+                      )}
                     </div>
                   </div>
-                  <Space.Compact>
-                    {(["grid", "list"] as const).map((mode) => (
+                  {searchType === "media" ? (
+                    <Space.Compact>
+                      {(["grid", "list"] as const).map((mode) => (
+                        <Button
+                          key={mode}
+                          className="shadow-none"
+                          aria-label={
+                            mode === "grid" ? "切换为卡片视图" : "切换为列表视图"
+                          }
+                          aria-pressed={viewMode === mode}
+                          size="small"
+                          type={viewMode === mode ? "primary" : "default"}
+                          onClick={() => setViewMode(mode)}
+                        >
+                          {mode === "grid" ? (
+                            <TableOutlined />
+                          ) : (
+                            <BarsOutlined />
+                          )}
+                        </Button>
+                      ))}
+                    </Space.Compact>
+                  ) : null}
+                </div>
+                {searchType === "cloud" && cloudDriveTypes.length > 0 ? (
+                  <div className="mt-3 flex flex-wrap items-center gap-1.5 border-t border-(--glass-border) pt-3">
+                    <Button
+                      aria-pressed={selectedDriveType === "all"}
+                      className="shadow-none"
+                      size="small"
+                      type={selectedDriveType === "all" ? "primary" : "default"}
+                      onClick={() => setSelectedDriveType("all")}
+                    >
+                      全部 ({cloudResults.length})
+                    </Button>
+                    {cloudDriveTypes.map((group) => (
                       <Button
-                        key={mode}
+                        key={group.key}
+                        aria-pressed={selectedDriveType === group.key}
                         className="shadow-none"
-                        aria-label={
-                          mode === "grid" ? "切换为卡片视图" : "切换为列表视图"
-                        }
-                        aria-pressed={viewMode === mode}
                         size="small"
-                        type={viewMode === mode ? "primary" : "default"}
-                        onClick={() => setViewMode(mode)}
+                        type={
+                          selectedDriveType === group.key ? "primary" : "default"
+                        }
+                        onClick={() =>
+                          setSelectedDriveType((current) =>
+                            current === group.key ? "all" : group.key,
+                          )
+                        }
                       >
-                        {mode === "grid" ? <TableOutlined /> : <BarsOutlined />}
+                        {group.label} ({group.count})
                       </Button>
                     ))}
-                  </Space.Compact>
-                </div>
+                  </div>
+                ) : null}
               </div>
 
-              {streamError ? (
-                <div
-                  className="flex items-center gap-2 rounded-lg border border-danger/25 bg-danger/10 px-4 py-3 text-sm text-red-500"
-                  role="alert"
-                >
-                  <WarningOutlined />
-                  <span>{streamError}</span>
-                </div>
-              ) : null}
-
-              {visibleResults.length > 0 ? (
-                <VirtualizedResults
-                  favoritedKeys={favoritedKeys}
-                  pendingFavoriteKeys={pendingFavoriteKeys}
-                  resetKey={resultResetKey}
-                  results={visibleResults}
-                  viewMode={viewMode}
-                  onToggleFavorite={toggleFavorite}
-                />
-              ) : isStreaming ? (
-                <div
-                  className="grid min-h-64 place-items-center rounded-lg border border-default-200 bg-surface/60 p-8 text-center"
-                  role="status"
-                  aria-live="polite"
-                >
-                  <div className="grid justify-items-center gap-3">
-                    <span className="h-8 w-8 animate-spin rounded-full border-2 border-default-300 border-t-accent" />
-                    <div>
-                      <p className="font-medium text-foreground">
-                        正在连接搜索源
-                      </p>
-                      <p className="mt-1 text-sm text-default-500">
-                        首批结果马上显示。
-                      </p>
+              {searchType === "media" ? (
+                <>
+                  {streamError ? (
+                    <div
+                      className="flex items-center gap-2 rounded-lg border border-danger/25 bg-danger/10 px-4 py-3 text-sm text-red-500"
+                      role="alert"
+                    >
+                      <WarningOutlined />
+                      <span>{streamError}</span>
                     </div>
-                  </div>
-                </div>
+                  ) : null}
+
+                  {visibleResults.length > 0 ? (
+                    <VirtualizedResults
+                      favoritedKeys={favoritedKeys}
+                      pendingFavoriteKeys={pendingFavoriteKeys}
+                      resetKey={resultResetKey}
+                      results={visibleResults}
+                      viewMode={viewMode}
+                      onToggleFavorite={toggleFavorite}
+                    />
+                  ) : isStreaming ? (
+                    <div
+                      className="liquid-glass grid min-h-64 place-items-center rounded-2xl p-8 text-center"
+                      role="status"
+                      aria-live="polite"
+                    >
+                      <div className="grid justify-items-center gap-3">
+                        <span className="h-8 w-8 animate-spin rounded-full border-2 border-default-300 border-t-accent" />
+                        <div>
+                          <p className="font-medium text-foreground">
+                            正在连接搜索源
+                          </p>
+                          <p className="mt-1 text-sm text-default-500">
+                            首批结果马上显示。
+                          </p>
+                        </div>
+                      </div>
+                    </div>
+                  ) : (
+                    <div className="liquid-glass grid min-h-64 place-items-center rounded-2xl p-8 text-center">
+                      <div className="grid max-w-sm justify-items-center gap-3">
+                        <span className="grid h-12 w-12 place-items-center rounded-full bg-default-100 text-xl text-default-500">
+                          <SearchOutlined />
+                        </span>
+                        <div>
+                          <p className="font-medium text-foreground">
+                            没有符合筛选的结果
+                          </p>
+                          <p className="mt-1 text-sm text-default-500">
+                            尝试切换分类、年份或重新搜索关键词。
+                          </p>
+                        </div>
+                      </div>
+                    </div>
+                  )}
+
+                  {isStreaming && visibleResults.length > 0 ? (
+                    <div
+                      className="liquid-glass-elevated sticky bottom-3 z-10 mx-auto inline-flex items-center gap-2 rounded-full px-4 py-2 text-sm text-foreground"
+                      role="status"
+                      aria-live="polite"
+                    >
+                      <span className="h-3 w-3 animate-spin rounded-full border-2 border-default-300 border-t-accent" />
+                      正在搜索更多结果…
+                    </div>
+                  ) : null}
+                </>
               ) : (
-                <div className="grid min-h-64 place-items-center rounded-lg border border-default-200 bg-surface/60 p-8 text-center">
-                  <div className="grid max-w-sm justify-items-center gap-3">
-                    <span className="grid h-12 w-12 place-items-center rounded-full bg-default-100 text-xl text-default-500">
-                      <SearchOutlined />
-                    </span>
-                    <div>
-                      <p className="font-medium text-foreground">
-                        没有符合筛选的结果
-                      </p>
-                      <p className="mt-1 text-sm text-default-500">
-                        尝试切换分类、年份或重新搜索关键词。
-                      </p>
+                <>
+                  {cloudError ? (
+                    <div
+                      className="flex flex-wrap items-center justify-between gap-3 rounded-lg border border-danger/25 bg-danger/10 px-4 py-3 text-sm text-red-500"
+                      role="alert"
+                    >
+                      <span className="inline-flex items-center gap-2">
+                        <WarningOutlined />
+                        <span>{cloudError}</span>
+                      </span>
+                      <Button
+                        size="small"
+                        icon={<ReloadOutlined />}
+                        onClick={retryCloudSearch}
+                      >
+                        重试
+                      </Button>
                     </div>
-                  </div>
-                </div>
-              )}
+                  ) : null}
 
-              {isStreaming && visibleResults.length > 0 ? (
-                <div
-                  className="sticky bottom-3 z-10 mx-auto inline-flex items-center gap-2 rounded-full border border-default-200 bg-background/92 px-4 py-2 text-sm text-default-600 shadow-lg backdrop-blur"
-                  role="status"
-                  aria-live="polite"
-                >
-                  <span className="h-3 w-3 animate-spin rounded-full border-2 border-default-300 border-t-accent" />
-                  正在搜索更多结果…
-                </div>
-              ) : null}
+                  {visibleCloudResults.length > 0 ? (
+                    <div
+                      className="liquid-glass divide-y divide-default-200/50 overflow-hidden rounded-2xl"
+                      role="list"
+                    >
+                      {visibleCloudResults.map((item) => (
+                        <div key={item.id} role="listitem">
+                          <CloudSearchResultItem
+                            copiedKey={copiedKey}
+                            item={item}
+                            onCopy={copyCloudValue}
+                          />
+                        </div>
+                      ))}
+                    </div>
+                  ) : isCloudSearching ? (
+                    <div
+                      className="liquid-glass grid min-h-64 place-items-center rounded-2xl p-8 text-center"
+                      role="status"
+                      aria-live="polite"
+                    >
+                      <div className="grid justify-items-center gap-3">
+                        <span className="h-8 w-8 animate-spin rounded-full border-2 border-default-300 border-t-accent" />
+                        <div>
+                          <p className="font-medium text-foreground">
+                            正在搜索网盘资源
+                          </p>
+                          <p className="mt-1 text-sm text-default-500">
+                            各网盘结果将按返回顺序依次显示。
+                          </p>
+                        </div>
+                      </div>
+                    </div>
+                  ) : !cloudError ? (
+                    <div className="liquid-glass grid min-h-64 place-items-center rounded-2xl p-8 text-center">
+                      <div className="grid max-w-sm justify-items-center gap-3">
+                        <span className="grid h-12 w-12 place-items-center rounded-full bg-default-100 text-xl text-default-500">
+                          <CloudDownloadOutlined />
+                        </span>
+                        <div>
+                          <p className="font-medium text-foreground">
+                            没有找到相关网盘资源
+                          </p>
+                          <p className="mt-1 text-sm text-default-500">
+                            尝试更换关键词或切换网盘类型筛选。
+                          </p>
+                        </div>
+                      </div>
+                    </div>
+                  ) : null}
+
+                  {isCloudSearching && visibleCloudResults.length > 0 ? (
+                    <div
+                      className="liquid-glass-elevated sticky bottom-3 z-10 mx-auto inline-flex items-center gap-2 rounded-full px-4 py-2 text-sm text-foreground"
+                      role="status"
+                      aria-live="polite"
+                    >
+                      <span className="h-3 w-3 animate-spin rounded-full border-2 border-default-300 border-t-accent" />
+                      正在搜索更多网盘资源…
+                    </div>
+                  ) : null}
+                </>
+              )}
             </div>
           ) : (
             <SearchHistoryPanel
