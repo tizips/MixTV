@@ -38,6 +38,7 @@ import { App, Button, Divider, Tag } from "antd";
 import { env } from "@/shared/env";
 import { createPlaceholderImageUrl } from "@/shared/media/placeholder-image";
 import type { Episode, PlayPageData } from "../domain/playback-page-data";
+import { classifyVideoResolution } from "../domain/playback-quality";
 import {
   createPlaybackDanmakuUrl,
   playbackDanmakuSegmentEndpoint,
@@ -216,6 +217,37 @@ function getPlaybackSourcePingTagColor(ping: unknown) {
   }
 
   return "error";
+}
+
+function getPlaybackQualityTagColor(quality?: string) {
+  const normalized = quality?.trim().toUpperCase();
+
+  if (!normalized) {
+    return "default";
+  }
+
+  if (normalized === "4K") {
+    return "gold";
+  }
+
+  if (normalized === "2K") {
+    return "purple";
+  }
+
+  if (normalized === "1080P" || normalized === "蓝光") {
+    return "processing";
+  }
+
+  if (
+    normalized === "720P" ||
+    normalized === "超清" ||
+    normalized === "高清" ||
+    normalized === "HD"
+  ) {
+    return "cyan";
+  }
+
+  return "default";
 }
 
 function readClientPlaybackSourcePing(startedAt: number) {
@@ -596,6 +628,18 @@ type PlaybackDanmakuResult = {
   segments: PlaybackDanmakuSegment[];
 };
 
+function findSegmentIndexForTime(
+  segments: PlaybackDanmakuSegment[],
+  currentTime: number,
+) {
+  if (!segments.length || currentTime <= 0) {
+    return 0;
+  }
+
+  const index = segments.findIndex((segment) => currentTime < segment.end);
+  return index >= 0 ? index : 0;
+}
+
 function readPlaybackDanmakuSegments(value: unknown): PlaybackDanmakuSegment[] {
   if (!Array.isArray(value)) {
     return [];
@@ -856,6 +900,14 @@ export function PlayPageShell({
       : "",
   );
   const [selectedTabKey, setSelectedTabKey] = useState("episodes");
+  const [detectedQualityBySource, setDetectedQualityBySource] = useState<
+    Record<string, string>
+  >({});
+  const currentSourceIdentityRef = useRef(
+    playbackData?.progress_source && playbackData?.progress_id
+      ? `${playbackData.progress_source}:${playbackData.progress_id}`
+      : "",
+  );
   const [isDescending, setIsDescending] = useState(false);
   const [isPlaying, setIsPlaying] = useState(false);
   const [volume, setVolume] = useState<number>(readStoredPlaybackVolume);
@@ -893,7 +945,13 @@ export function PlayPageShell({
   const initialResumeTimeSecondsRef = useRef(initialResumeTimeSeconds);
   const danmakuSegmentsRef = useRef<PlaybackDanmakuSegment[]>([]);
   const loadedDanmakuSegmentIndexesRef = useRef<Set<number>>(new Set());
+  const inFlightDanmakuSegmentIndexesRef = useRef<Set<number>>(new Set());
+  const segmentRetryAfterRef = useRef<Map<number, number>>(new Map());
   const activeDanmakuEpisodeRef = useRef<number>(activeEpisode);
+  const danmakuRequestSeqRef = useRef(0);
+  const danmakuAbortControllerRef = useRef<AbortController | null>(null);
+  const artInstanceIdRef = useRef(0);
+  const lastLoadedDanmakuKeyRef = useRef("");
 
   const episodeGroups = useMemo(
     () => (playbackData ? getEpisodeGroups(playbackData.episodes) : []),
@@ -962,32 +1020,50 @@ export function PlayPageShell({
     },
     [],
   );
-  const loadPlaybackDanmaku = useCallback(async (): Promise<PlaybackDanmakuResult> => {
-    if (!currentPlaybackDanmakuUrl) {
-      return { loadMode: "full", items: [], segments: [] };
-    }
-
-    try {
-      const response = await fetch(currentPlaybackDanmakuUrl, {
-        headers: { Accept: "application/json" },
-      });
-
-      if (!response.ok) {
+  const loadPlaybackDanmaku = useCallback(
+    async (signal?: AbortSignal): Promise<PlaybackDanmakuResult | null> => {
+      if (!currentPlaybackDanmakuUrl) {
         return { loadMode: "full", items: [], segments: [] };
       }
 
-      const payload = (await response.json()) as unknown;
+      try {
+        const response = await fetch(currentPlaybackDanmakuUrl, {
+          headers: { Accept: "application/json" },
+          signal,
+        });
 
-      return readPlaybackDanmakuResult(payload);
-    } catch {
-      return { loadMode: "full", items: [], segments: [] };
-    }
-  }, [currentPlaybackDanmakuUrl]);
+        if (!response.ok) {
+          return { loadMode: "full", items: [], segments: [] };
+        }
+
+        const payload = (await response.json()) as unknown;
+
+        return readPlaybackDanmakuResult(payload);
+      } catch (error) {
+        if (
+          signal?.aborted ||
+          (error instanceof DOMException && error.name === "AbortError")
+        ) {
+          return null;
+        }
+
+        return { loadMode: "full", items: [], segments: [] };
+      }
+    },
+    [currentPlaybackDanmakuUrl],
+  );
   const loadDanmakuSegmentByIndex = useCallback(async (index: number) => {
     const segment = danmakuSegmentsRef.current[index];
+    const requestSeq = danmakuRequestSeqRef.current;
     const episodeAtRequest = activeDanmakuEpisodeRef.current;
+    const retryAfter = segmentRetryAfterRef.current.get(index) ?? 0;
 
-    if (!segment || loadedDanmakuSegmentIndexesRef.current.has(index)) {
+    if (
+      !segment ||
+      loadedDanmakuSegmentIndexesRef.current.has(index) ||
+      inFlightDanmakuSegmentIndexesRef.current.has(index) ||
+      Date.now() < retryAfter
+    ) {
       return;
     }
 
@@ -1004,17 +1080,22 @@ export function PlayPageShell({
     }
 
     const segmentUrl = playbackDanmakuSegmentEndpoint;
+    const signal = danmakuAbortControllerRef.current?.signal;
 
-    loadedDanmakuSegmentIndexesRef.current.add(index);
+    inFlightDanmakuSegmentIndexesRef.current.add(index);
 
     try {
       const response = await fetch(segmentUrl, {
         headers: { Accept: "application/json", "Content-Type": "application/json" },
         method: "POST",
         body: JSON.stringify({ segment }),
+        signal,
       });
 
       if (!response.ok) {
+        if (danmakuRequestSeqRef.current === requestSeq) {
+          segmentRetryAfterRef.current.set(index, Date.now() + 5000);
+        }
         return;
       }
 
@@ -1022,19 +1103,33 @@ export function PlayPageShell({
       const record = payload as { items?: unknown } | null;
       const items = readPlaybackDanmakuItems(record?.items);
 
-      // 切集会重置 activeDanmakuEpisodeRef 并清空队列；此处丢弃上一集在途分片，
+      // 切集会推进 danmakuRequestSeqRef 并重置 activeDanmakuEpisodeRef；此处丢弃旧在途分片，
       // 否则 plugin.load(items) 的追加语义会把旧剧集弹幕写进新剧集队列。
       if (
         artPlayerRef.current !== art ||
-        !items.length ||
+        danmakuRequestSeqRef.current !== requestSeq ||
         activeDanmakuEpisodeRef.current !== episodeAtRequest
       ) {
         return;
       }
 
+      loadedDanmakuSegmentIndexesRef.current.add(index);
+      segmentRetryAfterRef.current.delete(index);
+
+      if (!items.length) {
+        return;
+      }
+
       await danmakuPlugin.load(items);
     } catch {
-      // 分片加载失败不中断播放，后续 timeupdate 会重试相邻分片。
+      // 分片加载失败不锁定索引，设置短冷却后允许后续 timeupdate / seeked 重试。
+      if (!signal?.aborted && danmakuRequestSeqRef.current === requestSeq) {
+        segmentRetryAfterRef.current.set(index, Date.now() + 5000);
+      }
+    } finally {
+      if (danmakuRequestSeqRef.current === requestSeq) {
+        inFlightDanmakuSegmentIndexesRef.current.delete(index);
+      }
     }
   }, []);
   const preloadUpcomingDanmakuSegments = useCallback(() => {
@@ -1045,16 +1140,9 @@ export function PlayPageShell({
       return;
     }
 
-    // 预加载当前播放时间所在分片及下一个分片，保证边播边有弹幕。
-    for (let index = 0; index < segments.length; index += 1) {
-      const segment = segments[index];
-
-      if (currentTime < segment.end) {
-        void loadDanmakuSegmentByIndex(index);
-        void loadDanmakuSegmentByIndex(index + 1);
-        return;
-      }
-    }
+    const startIndex = findSegmentIndexForTime(segments, currentTime);
+    void loadDanmakuSegmentByIndex(startIndex);
+    void loadDanmakuSegmentByIndex(startIndex + 1);
   }, [loadDanmakuSegmentByIndex]);
   const loadPlaybackDanmakuIntoPlugin = useCallback(async () => {
     const art = artPlayerRef.current;
@@ -1069,32 +1157,63 @@ export function PlayPageShell({
       return;
     }
 
-    const result = await loadPlaybackDanmaku();
+    const loadKey = `${artInstanceIdRef.current}:${activeEpisode}:${currentPlaybackDanmakuUrl}`;
 
-    if (artPlayerRef.current !== art) {
+    if (lastLoadedDanmakuKeyRef.current === loadKey) {
       return;
     }
 
+    lastLoadedDanmakuKeyRef.current = loadKey;
+
+    const requestSeq = ++danmakuRequestSeqRef.current;
+    danmakuAbortControllerRef.current?.abort();
+    const controller = new AbortController();
+    danmakuAbortControllerRef.current = controller;
+
+    // 切集后立即清空当前弹幕状态与队列，避免旧集弹幕在等待新接口期间残留。
     activeDanmakuEpisodeRef.current = activeEpisode;
     danmakuSegmentsRef.current = [];
     loadedDanmakuSegmentIndexesRef.current = new Set();
+    inFlightDanmakuSegmentIndexesRef.current = new Set();
+    segmentRetryAfterRef.current = new Map();
 
     // 无参 load() 清空旧弹幕队列，避免切集残留。
     await danmakuPlugin.load();
 
+    const result = await loadPlaybackDanmaku(controller.signal);
+
+    if (
+      !result ||
+      artPlayerRef.current !== art ||
+      danmakuRequestSeqRef.current !== requestSeq
+    ) {
+      if (!result && danmakuRequestSeqRef.current === requestSeq) {
+        lastLoadedDanmakuKeyRef.current = "";
+      }
+      return;
+    }
+
     if (result.loadMode === "segment") {
       danmakuSegmentsRef.current = result.segments;
 
-      // 首屏立即加载前两个分片（覆盖前 120 秒），其余随播放进度补齐。
-      void loadDanmakuSegmentByIndex(0);
-      void loadDanmakuSegmentByIndex(1);
+      const startIndex = findSegmentIndexForTime(
+        result.segments,
+        currentPlaybackSecondsRef.current,
+      );
+      void loadDanmakuSegmentByIndex(startIndex);
+      void loadDanmakuSegmentByIndex(startIndex + 1);
       return;
     }
 
     if (result.items.length) {
       await danmakuPlugin.load(result.items);
     }
-  }, [activeEpisode, loadPlaybackDanmaku, loadDanmakuSegmentByIndex]);
+  }, [
+    activeEpisode,
+    currentPlaybackDanmakuUrl,
+    loadDanmakuSegmentByIndex,
+    loadPlaybackDanmaku,
+  ]);
   const loadPlaybackDanmakuIntoPluginRef = useRef(
     loadPlaybackDanmakuIntoPlugin,
   );
@@ -1628,6 +1747,8 @@ export function PlayPageShell({
           },
         });
 
+        artInstanceIdRef.current += 1;
+        lastLoadedDanmakuKeyRef.current = "";
         artPlayerRef.current = art;
         art.playbackRate = 1;
         art.volume = volumeRef.current / 100;
@@ -1657,6 +1778,20 @@ export function PlayPageShell({
           click: () => playbackActionsRef.current.playNextEpisode(),
         });
         art.on("video:loadedmetadata", () => {
+          const detectedQuality = classifyVideoResolution(
+            art.video.videoWidth,
+            art.video.videoHeight,
+          );
+          const sourceIdentity = currentSourceIdentityRef.current;
+
+          if (detectedQuality && sourceIdentity) {
+            setDetectedQualityBySource((current) =>
+              current[sourceIdentity] === detectedQuality
+                ? current
+                : { ...current, [sourceIdentity]: detectedQuality },
+            );
+          }
+
           if (Number.isFinite(art.duration) && art.duration > 0) {
             currentPlaybackDurationRef.current = art.duration;
           }
@@ -1675,6 +1810,7 @@ export function PlayPageShell({
             hasAppliedResumeTimeRef.current = true;
             art.currentTime = nextTime;
             currentPlaybackSecondsRef.current = nextTime;
+            preloadUpcomingDanmakuSegmentsRef.current();
           }
         });
         art.on("video:durationchange", () => {
@@ -1688,6 +1824,8 @@ export function PlayPageShell({
         });
         art.on("video:loadeddata", () => capturePlaybackCoverRef.current(art));
         art.on("video:seeked", () => {
+          currentPlaybackSecondsRef.current = art.currentTime;
+          preloadUpcomingDanmakuSegmentsRef.current();
           capturePlaybackCoverRef.current(art);
           uploadPlaybackProgressRef.current();
         });
@@ -1745,6 +1883,8 @@ export function PlayPageShell({
 
     return () => {
       isMounted = false;
+      danmakuAbortControllerRef.current?.abort();
+      lastLoadedDanmakuKeyRef.current = "";
       artPlayerRef.current?.destroy(false);
       artPlayerRef.current = null;
     };
@@ -1757,6 +1897,13 @@ export function PlayPageShell({
     playerSettings,
     setPlaybackPosterVisible,
   ]);
+
+  useEffect(() => {
+    currentSourceIdentityRef.current =
+      playbackData?.progress_source && playbackData?.progress_id
+        ? `${playbackData.progress_source}:${playbackData.progress_id}`
+        : "";
+  }, [playbackData?.progress_id, playbackData?.progress_source]);
 
   useEffect(() => {
     activeEpisodeRef.current = activeEpisode;
@@ -1960,10 +2107,10 @@ export function PlayPageShell({
                 key={episode.number}
                 type="button"
                 aria-label={`${episode.title} ${episode.duration}`}
-                className={`h-7 min-w-14 cursor-pointer rounded border px-3 text-sm font-medium transition-colors ${
+                className={`h-7 min-w-14 cursor-pointer rounded-lg border px-3 text-sm font-medium tabular-nums transition-colors ${
                   episode.number === activeEpisode
-                    ? "border-accent bg-accent text-accent-foreground"
-                    : "border-default-200 bg-surface-secondary text-accent hover:bg-surface hover:text-foreground"
+                    ? "border-accent bg-accent text-accent-foreground shadow-sm"
+                    : "liquid-glass-subtle liquid-glass-interactive text-foreground/85 hover:text-foreground"
                 }`}
                 onClick={() => resetPlaybackForEpisode(episode.number)}
               >
@@ -1992,10 +2139,10 @@ export function PlayPageShell({
                   <button
                     key={`${source.key}:${source.id}`}
                     type="button"
-                    className={`relative grid cursor-pointer gap-3 rounded-lg border p-4 text-left transition-colors ${
+                    className={`relative grid cursor-pointer gap-3 rounded-xl border p-4 text-left transition-colors ${
                       isCurrentSource
-                        ? "border-accent bg-accent/10"
-                        : "border-accent/20 bg-surface-secondary/50 hover:border-accent hover:bg-surface"
+                        ? "border-accent bg-accent/12 shadow-sm backdrop-blur-md"
+                        : "liquid-glass-subtle liquid-glass-interactive hover:border-accent"
                     }`}
                     disabled={isSourceSwitching}
                     onClick={() => switchPlaybackSource(source)}
@@ -2016,9 +2163,17 @@ export function PlayPageShell({
                     </span>
                     <span className="flex flex-wrap items-center justify-between gap-3 text-xs text-default-500">
                       <span className="flex min-w-0 flex-wrap items-center gap-2">
-                        {source.quality ? (
-                          <Tag color="processing">{source.quality}</Tag>
-                        ) : null}
+                        {(() => {
+                          const displayQuality =
+                            detectedQualityBySource[`${source.key}:${source.id}`] ??
+                            source.quality?.trim();
+
+                          return displayQuality ? (
+                            <Tag color={getPlaybackQualityTagColor(displayQuality)}>
+                              {displayQuality}
+                            </Tag>
+                          ) : null;
+                        })()}
                         <Tag color={getPlaybackSourcePingTagColor(source.ping)}>
                           延迟 {formatPlaybackSourcePing(source.ping)}
                         </Tag>
@@ -2048,7 +2203,7 @@ export function PlayPageShell({
     return (
       <div className="min-h-screen px-4 py-5 text-foreground md:px-6 lg:px-8">
         <div className="mx-auto grid w-full max-w-400 gap-5">
-          <div className="grid min-h-[50vh] place-items-center rounded-2xl border border-default-200/70 bg-surface px-6 text-center shadow-sm">
+          <div className="liquid-glass grid min-h-[50vh] place-items-center rounded-2xl px-6 text-center">
             <div className="grid w-full max-w-6xl justify-items-center gap-5 py-8">
               <div className="grid max-w-2xl justify-items-center gap-3">
                 <span className="grid h-14 w-14 place-items-center rounded-full border border-white/12 bg-white/8 text-2xl text-red-300">
@@ -2096,12 +2251,14 @@ export function PlayPageShell({
                         source.source_name.trim() ||
                         source.key;
                       const sourceProvider = source.source_name.trim() || "未知接口";
-                      const sourceQuality = source.quality?.trim();
+                      const sourceQuality =
+                        detectedQualityBySource[`${source.key}:${source.id}`] ??
+                        source.quality?.trim();
 
                       return (
                         <div key={`${source.key}:${source.id}`} role="listitem">
                           <a
-                            className="group grid min-h-36 cursor-pointer content-between gap-4 rounded-lg border border-default-200 bg-surface-secondary/70 p-4 text-left transition-colors duration-200 hover:border-accent hover:bg-surface focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent"
+                            className="liquid-glass-subtle liquid-glass-interactive group grid min-h-36 cursor-pointer content-between gap-4 rounded-xl p-4 text-left hover:border-accent focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent"
                             href={createPlayUrl({
                               id: source.id,
                               source: source.key,
@@ -2114,7 +2271,10 @@ export function PlayPageShell({
                                   {sourceName}
                                 </span>
                                 {sourceQuality ? (
-                                  <Tag color="processing" className="m-0 shrink-0">
+                                  <Tag
+                                    color={getPlaybackQualityTagColor(sourceQuality)}
+                                    className="m-0 shrink-0"
+                                  >
                                     {sourceQuality}
                                   </Tag>
                                 ) : null}
@@ -2187,7 +2347,7 @@ export function PlayPageShell({
             className={`relative aspect-video min-h-65 overflow-hidden bg-zinc-950 md:min-h-130 ${
               isWebFullscreen
                 ? "fixed inset-x-0 top-16 z-50 aspect-auto h-[calc(100dvh-4rem)] min-h-0"
-                : ""
+                : "rounded-2xl border border-(--glass-border) shadow-(--glass-shadow-elevated)"
             }`}
           >
             <div
@@ -2202,7 +2362,7 @@ export function PlayPageShell({
             <p className="px-1 text-sm text-red-300">{playbackError}</p>
           ) : null}
 
-          <div className="overflow-hidden rounded-xl bg-surface shadow-sm backdrop-blur">
+          <div className="liquid-glass-elevated overflow-hidden rounded-2xl">
             <div
               role="tablist"
               aria-label="播放侧栏"
@@ -2238,7 +2398,7 @@ export function PlayPageShell({
           </div>
         </section>
 
-        <section className="grid gap-5 rounded-2xl bg-surface p-4 shadow-sm backdrop-blur md:grid-cols-[180px_minmax(0,1fr)] md:p-5">
+        <section className="liquid-glass grid gap-5 rounded-2xl p-4 md:grid-cols-[180px_minmax(0,1fr)] md:p-5">
           <div className="relative aspect-2/3 w-36 overflow-hidden rounded-lg bg-default-100 md:w-full">
             <Image
               src={playbackData.cover || playbackCoverDefaultUrl}
