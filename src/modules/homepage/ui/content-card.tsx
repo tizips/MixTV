@@ -64,7 +64,11 @@ export function ContentCard({
   });
 
   return (
-    <article className="liquid-glass liquid-glass-interactive group grid w-48 shrink-0 content-start overflow-hidden rounded-2xl bg-surface/75 text-left hover:-translate-y-1">
+    <article
+      className={`liquid-glass liquid-glass-interactive group grid ${
+        variant === "continueWatching" ? "w-full" : "w-48 shrink-0"
+      } content-start overflow-hidden rounded-2xl bg-surface/75 text-left hover:-translate-y-1`}
+    >
       <div className="relative aspect-2/3 overflow-hidden">
         <Link
           aria-label={`播放 ${item.title}`}

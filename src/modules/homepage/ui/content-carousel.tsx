@@ -58,6 +58,7 @@ export function ContentCarousel({
   onDelete,
 }: ContentCarouselProps) {
   const Icon = sectionIconMap[icon];
+  const isWrapLayout = variant === "continueWatching";
 
   return (
     <section className="pb-8" aria-busy={isLoading || undefined}>
@@ -88,14 +89,22 @@ export function ContentCarousel({
           )
         )}
       </div>
-      <div className="flex gap-4 overflow-x-auto py-4 [-ms-overflow-style:none] [scrollbar-width:none] [&::-webkit-scrollbar]:hidden">
+      <div
+        className={
+          isWrapLayout
+            ? "grid grid-cols-2 gap-4 py-4 sm:grid-cols-3 md:gap-5 lg:grid-cols-4 xl:grid-cols-5"
+            : "flex gap-4 overflow-x-auto py-4 [-ms-overflow-style:none] [scrollbar-width:none] [&::-webkit-scrollbar]:hidden"
+        }
+      >
         {isLoading
           ? Array.from({ length: skeletonCount }, (_, index) => (
               <div
                 key={`skeleton-${index}`}
                 aria-hidden="true"
                 data-testid="content-card-skeleton"
-                className="liquid-glass grid w-48 shrink-0 content-start overflow-hidden rounded-2xl bg-surface/75 animate-pulse"
+                className={`liquid-glass grid ${
+                  isWrapLayout ? "w-full" : "w-48 shrink-0"
+                } content-start overflow-hidden rounded-2xl bg-surface/75 animate-pulse`}
               >
                 <div className="aspect-2/3 bg-default-200/50" />
                 <div className="grid gap-1.5 p-3">

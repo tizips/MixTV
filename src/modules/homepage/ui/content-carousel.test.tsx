@@ -42,6 +42,24 @@ describe("ContentCarousel", () => {
     expect(html).toContain("text-foreground");
     expect(html).toContain("text-muted");
     expect(html).not.toContain("text-gray-400");
+    expect(html).toContain("grid-cols-2");
+    expect(html).not.toContain("overflow-x-auto");
+  });
+
+  it("keeps horizontal scrolling for default sections", () => {
+    const html = renderToStaticMarkup(
+      <ContentCarousel
+        title="热门电影"
+        icon="film"
+        iconClass="text-accent"
+        items={[continueWatchingItem]}
+        moreLink="/movies"
+      />,
+    );
+
+    expect(html).toContain("overflow-x-auto");
+    expect(html).not.toContain("grid-cols-2");
+    expect(html).toContain("w-48 shrink-0");
   });
 
   it("renders loading indicator and skeleton cards while loading", () => {
@@ -63,6 +81,8 @@ describe("ContentCarousel", () => {
     expect(html).toContain("animate-spin");
     expect(html).toContain("animate-pulse");
     expect(html.match(/data-testid="content-card-skeleton"/g)).toHaveLength(3);
+    expect(html).toContain("grid-cols-2");
+    expect(html).not.toContain("overflow-x-auto");
     expect(html).not.toContain(continueWatchingItem.title);
     expect(html).not.toContain("查看更多");
   });
