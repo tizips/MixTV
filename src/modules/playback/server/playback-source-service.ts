@@ -320,20 +320,33 @@ export async function getPlaybackSources(
 
   let completed = 0;
   let nextSourceIndex = 0;
+  let nextEmitIndex = 0;
   const cachedResults: Array<PlaybackSourceItem | null> = new Array(sources.length).fill(null);
+  const settled: boolean[] = new Array(sources.length).fill(false);
+  const flushOrderedResults = () => {
+    while (nextEmitIndex < sources.length && settled[nextEmitIndex]) {
+      const item = cachedResults[nextEmitIndex];
+      nextEmitIndex += 1;
+
+      if (item) {
+        onResult?.(item);
+      }
+    }
+  };
   const runSourceWorker = async () => {
     while (nextSourceIndex < sources.length) {
       const sourceIndex = nextSourceIndex;
       nextSourceIndex += 1;
       const result = await resolveSource(sources[sourceIndex]);
 
-      if (!result) {
-        continue;
+      cachedResults[sourceIndex] = result;
+      settled[sourceIndex] = true;
+
+      if (result) {
+        completed += 1;
       }
 
-      cachedResults[sourceIndex] = result;
-      completed += 1;
-      onResult?.(result);
+      flushOrderedResults();
     }
   };
 

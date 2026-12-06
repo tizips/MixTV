@@ -498,4 +498,65 @@ describe("playback source service", () => {
     });
     expect(summary).toEqual({ completed: 1, total: 1 });
   });
+
+  it("emits live results and caches sources in video_sources no order even when lower-priority sources resolve first", async () => {
+    const indexStore = createFakePgDb();
+    const cacheStore = createFakePgDb();
+    const sources = [
+      { apiUrl: "https://beta.test/api.php/provide/vod", key: "beta", name: "Beta Source", no: 2 },
+      { apiUrl: "https://alpha.test/api.php/provide/vod", key: "alpha", name: "Alpha Source", no: 1 },
+    ];
+    let resolveAlpha!: () => void;
+    const alphaPending = new Promise<void>((resolve) => {
+      resolveAlpha = resolve;
+    });
+    const searcher = vi.fn(async (source: { key: string; name: string }) => {
+      if (source.key === "alpha") {
+        await alphaPending;
+      }
+
+      return [createDetail({
+        id: `${source.key}-80474`,
+        sourceKey: source.key,
+        sourceName: source.name,
+      })];
+    });
+    const detailFetcher = vi.fn(async (source: { key: string; name: string }, id: string) => createDetail({
+      id,
+      sourceKey: source.key,
+      sourceName: source.name,
+    }));
+    const onResult = vi.fn();
+
+    const summaryPromise = getPlaybackSources(
+      { index: "2026:anime:深空彼岸", keyword: "深空彼岸" },
+      {
+        cacheStore,
+        detailFetcher,
+        indexCacheStore: indexStore,
+        onResult,
+        qualityProber: vi.fn(async () => undefined),
+        searcher,
+        siteConfigStore: createSiteConfigStore(false),
+        videoSourceStore: createSourceStore(sources),
+      },
+    );
+
+    await waitForMockCallCount(detailFetcher, 1);
+    expect(onResult).not.toHaveBeenCalled();
+
+    resolveAlpha();
+
+    await expect(summaryPromise).resolves.toEqual({ completed: 2, total: 2 });
+    expect(onResult.mock.calls.map(([item]) => item.key)).toEqual(["alpha", "beta"]);
+    expect(
+      cacheStore.state.playback_sources_cache
+        .slice()
+        .sort((a, b) => Number(a.sort_order) - Number(b.sort_order))
+        .map((row) => ({ key: row.source_key, sort_order: row.sort_order })),
+    ).toEqual([
+      { key: "alpha", sort_order: 0 },
+      { key: "beta", sort_order: 1 },
+    ]);
+  });
 });
