@@ -5,6 +5,7 @@ import {
   ClockCircleOutlined,
   FastBackwardFilled,
   FastForwardFilled,
+  FastForwardOutlined,
   ForwardOutlined,
   GlobalOutlined,
   HeartFilled,
@@ -12,6 +13,7 @@ import {
   NumberOutlined,
   PlaySquareFilled,
   RightOutlined,
+  ScissorOutlined,
   SortAscendingOutlined,
   SortDescendingOutlined,
   WarningOutlined,
@@ -43,6 +45,26 @@ import {
   createPlaybackDanmakuUrl,
   playbackDanmakuSegmentEndpoint,
 } from "../domain/playback-danmaku";
+import {
+  type AdSkipSegment,
+  type DetectedIntroOutro,
+  type SeriesAdSkipConfig,
+  type SourceAdSkipRule,
+  createSeriesAdSkipKey,
+  defaultSeriesAdSkipConfig,
+  defaultSourceAdSkipRule,
+  detectIntroOutroFromDanmaku,
+  detectM3u8AdSegments,
+  findActiveAdSegment,
+  getAdSegmentKey,
+  mergeAdSkipSegments,
+  readAllSeriesAdSkipConfigs,
+  readAllSourceAdSkipRules,
+  resolveEffectiveAdSkipSettings,
+  saveSeriesAdSkipConfig,
+  saveSourceAdSkipRule,
+} from "../domain/playback-ad-skip";
+import { AdSkipSettingsModal } from "./ad-skip-settings-modal";
 
 const episodeGroupSize = 50;
 const playbackDurationSeconds = 45 * 60 + 8;
@@ -934,6 +956,44 @@ export function PlayPageShell({
     string | null
   >(null);
   const [isSourceSwitching, setIsSourceSwitching] = useState(false);
+  const [adSkipRulesBySource, setAdSkipRulesBySource] = useState<
+    Record<string, SourceAdSkipRule>
+  >(readAllSourceAdSkipRules);
+  const [seriesAdConfigsByKey, setSeriesAdConfigsByKey] = useState<
+    Record<string, SeriesAdSkipConfig>
+  >(readAllSeriesAdSkipConfigs);
+  const currentSourceKey = playbackData?.progress_source?.trim() ?? "";
+  const currentResourceId = playbackData?.progress_id?.trim() ?? "";
+  const currentSeriesAdKey = createSeriesAdSkipKey(
+    currentSourceKey,
+    currentResourceId,
+  );
+  const adSkipRule = currentSourceKey
+    ? (adSkipRulesBySource[currentSourceKey] ?? defaultSourceAdSkipRule)
+    : defaultSourceAdSkipRule;
+  const seriesAdConfig = currentSeriesAdKey
+    ? (seriesAdConfigsByKey[currentSeriesAdKey] ?? defaultSeriesAdSkipConfig)
+    : defaultSeriesAdSkipConfig;
+  const adSkipRuleRef = useRef(adSkipRule);
+  const seriesAdConfigRef = useRef(seriesAdConfig);
+  const [detectedAdState, setDetectedAdState] = useState<{
+    contextKey: string;
+    segments: AdSkipSegment[];
+  }>({ contextKey: "", segments: [] });
+  const detectedAdSegmentsRef = useRef<AdSkipSegment[]>([]);
+  const [detectedIntroOutroState, setDetectedIntroOutroState] = useState<{
+    contextKey: string;
+    result: DetectedIntroOutro;
+  }>({ contextKey: "", result: {} });
+  const detectedIntroOutroRef = useRef<DetectedIntroOutro>({});
+  const accumulatedDanmakuRef = useRef<Array<{ time: number; text: string }>>([]);
+  const [activeAdState, setActiveAdState] = useState<{
+    contextKey: string;
+    segment: AdSkipSegment;
+    remainingSeconds: number;
+  } | null>(null);
+  const [adSkipModalOpen, setAdSkipModalOpen] = useState(false);
+  const autoSkippedSegmentKeysRef = useRef<Set<string>>(new Set());
   const danmakuPreferencesRef = useRef(danmakuPreferences);
   const activeEpisodeRef = useRef(activeEpisode);
   const isPlayingRef = useRef(isPlaying);
@@ -968,6 +1028,40 @@ export function PlayPageShell({
   const currentSource =
     playbackData?.sources.find((source) => source.id === activeSource) ??
     playbackData?.sources[0];
+  const currentEpisodeIndex = playbackData
+    ? playbackData.episodes.findIndex(
+        (episode) => episode.number === activeEpisode,
+      )
+    : -1;
+  const hasNextEpisode = Boolean(
+    playbackData &&
+      currentEpisodeIndex >= 0 &&
+      playbackData.episodes[currentEpisodeIndex + 1],
+  );
+  const hasNextEpisodeRef = useRef(hasNextEpisode);
+  const playbackAdContextKey = `${currentSourceKey}:${activeEpisode}:${currentSource?.url ?? ""}`;
+  const playbackAdContextKeyRef = useRef(playbackAdContextKey);
+  const detectedAdSegments =
+    detectedAdState.contextKey === playbackAdContextKey
+      ? detectedAdState.segments
+      : [];
+  const detectedIntroOutro =
+    detectedIntroOutroState.contextKey === playbackAdContextKey
+      ? detectedIntroOutroState.result
+      : {};
+  const effectiveAdSkipSettings = resolveEffectiveAdSkipSettings(
+    adSkipRule,
+    seriesAdConfig,
+    detectedIntroOutro,
+  );
+  const activeAdSegment =
+    activeAdState && activeAdState.contextKey === playbackAdContextKey
+      ? activeAdState.segment
+      : null;
+  const activeAdRemainingSeconds =
+    activeAdState && activeAdState.contextKey === playbackAdContextKey
+      ? activeAdState.remainingSeconds
+      : 0;
   const currentSourceName =
     playbackData?.source_name.trim() || currentSource?.name.trim() || "";
   const currentPlaybackUrl =
@@ -1052,6 +1146,34 @@ export function PlayPageShell({
     },
     [currentPlaybackDanmakuUrl],
   );
+  const updateDetectedIntroOutro = useCallback((durationOverride?: number) => {
+    const rawDuration =
+      durationOverride ??
+      (Number.isFinite(artPlayerRef.current?.duration) &&
+      (artPlayerRef.current?.duration ?? 0) > 0
+        ? artPlayerRef.current?.duration
+        : currentPlaybackDurationRef.current);
+    const duration =
+      typeof rawDuration === "number" &&
+      Number.isFinite(rawDuration) &&
+      rawDuration > 0
+        ? rawDuration
+        : undefined;
+    const next = detectIntroOutroFromDanmaku(
+      accumulatedDanmakuRef.current,
+      duration,
+    );
+    detectedIntroOutroRef.current = next;
+    const ctxKey = playbackAdContextKeyRef.current;
+    setDetectedIntroOutroState((prev) =>
+      prev.contextKey === ctxKey &&
+      prev.result.introSeconds === next.introSeconds &&
+      prev.result.outroSeconds === next.outroSeconds
+        ? prev
+        : { contextKey: ctxKey, result: next },
+    );
+  }, []);
+  const updateDetectedIntroOutroRef = useRef(updateDetectedIntroOutro);
   const loadDanmakuSegmentByIndex = useCallback(async (index: number) => {
     const segment = danmakuSegmentsRef.current[index];
     const requestSeq = danmakuRequestSeqRef.current;
@@ -1120,6 +1242,13 @@ export function PlayPageShell({
         return;
       }
 
+      for (const item of items) {
+        if (typeof item.time === "number" && typeof item.text === "string") {
+          accumulatedDanmakuRef.current.push({ time: item.time, text: item.text });
+        }
+      }
+      updateDetectedIntroOutro();
+
       await danmakuPlugin.load(items);
     } catch {
       // 分片加载失败不锁定索引，设置短冷却后允许后续 timeupdate / seeked 重试。
@@ -1131,7 +1260,7 @@ export function PlayPageShell({
         inFlightDanmakuSegmentIndexesRef.current.delete(index);
       }
     }
-  }, []);
+  }, [updateDetectedIntroOutro]);
   const preloadUpcomingDanmakuSegments = useCallback(() => {
     const currentTime = currentPlaybackSecondsRef.current;
     const segments = danmakuSegmentsRef.current;
@@ -1176,6 +1305,8 @@ export function PlayPageShell({
     loadedDanmakuSegmentIndexesRef.current = new Set();
     inFlightDanmakuSegmentIndexesRef.current = new Set();
     segmentRetryAfterRef.current = new Map();
+    accumulatedDanmakuRef.current = [];
+    detectedIntroOutroRef.current = {};
 
     // 无参 load() 清空旧弹幕队列，避免切集残留。
     await danmakuPlugin.load();
@@ -1206,6 +1337,12 @@ export function PlayPageShell({
     }
 
     if (result.items.length) {
+      for (const item of result.items) {
+        if (typeof item.time === "number" && typeof item.text === "string") {
+          accumulatedDanmakuRef.current.push({ time: item.time, text: item.text });
+        }
+      }
+      updateDetectedIntroOutro();
       await danmakuPlugin.load(result.items);
     }
   }, [
@@ -1213,6 +1350,7 @@ export function PlayPageShell({
     currentPlaybackDanmakuUrl,
     loadDanmakuSegmentByIndex,
     loadPlaybackDanmaku,
+    updateDetectedIntroOutro,
   ]);
   const loadPlaybackDanmakuIntoPluginRef = useRef(
     loadPlaybackDanmakuIntoPlugin,
@@ -1229,6 +1367,120 @@ export function PlayPageShell({
   useEffect(() => {
     danmakuPreferencesRef.current = danmakuPreferences;
   }, [danmakuPreferences]);
+  useEffect(() => {
+    adSkipRuleRef.current = adSkipRule;
+  }, [adSkipRule]);
+  useEffect(() => {
+    seriesAdConfigRef.current = seriesAdConfig;
+  }, [seriesAdConfig]);
+  useEffect(() => {
+    hasNextEpisodeRef.current = hasNextEpisode;
+  }, [hasNextEpisode]);
+  useEffect(() => {
+    updateDetectedIntroOutroRef.current = updateDetectedIntroOutro;
+  }, [updateDetectedIntroOutro]);
+  useEffect(() => {
+    playbackAdContextKeyRef.current = playbackAdContextKey;
+    detectedAdSegmentsRef.current = [];
+    detectedIntroOutroRef.current = {};
+    accumulatedDanmakuRef.current = [];
+    autoSkippedSegmentKeysRef.current.clear();
+  }, [playbackAdContextKey]);
+  const handleAdSkipRuleChange = useCallback(
+    (nextRule: SourceAdSkipRule) => {
+      const nextRules = saveSourceAdSkipRule(currentSourceKey, nextRule);
+      adSkipRuleRef.current = nextRule;
+      setAdSkipRulesBySource(nextRules);
+      autoSkippedSegmentKeysRef.current.clear();
+
+      const nextEffective = resolveEffectiveAdSkipSettings(
+        nextRule,
+        seriesAdConfigRef.current,
+        detectedIntroOutroRef.current,
+      );
+      if (nextEffective.skipMode === "off") {
+        setActiveAdState(null);
+      }
+    },
+    [currentSourceKey],
+  );
+  const handleSeriesAdConfigChange = useCallback(
+    (nextConfig: SeriesAdSkipConfig) => {
+      const nextConfigs = saveSeriesAdSkipConfig(currentSeriesAdKey, nextConfig);
+      seriesAdConfigRef.current = nextConfig;
+      setSeriesAdConfigsByKey(nextConfigs);
+      autoSkippedSegmentKeysRef.current.clear();
+
+      const nextEffective = resolveEffectiveAdSkipSettings(
+        adSkipRuleRef.current,
+        nextConfig,
+        detectedIntroOutroRef.current,
+      );
+      if (nextEffective.skipMode === "off") {
+        setActiveAdState(null);
+      }
+    },
+    [currentSeriesAdKey],
+  );
+  const skipToPlaybackTime = useCallback(
+    (targetSeconds: number, noticeText?: string) => {
+      const art = artPlayerRef.current;
+
+      if (!art) {
+        return;
+      }
+
+      const nextTime =
+        Number.isFinite(art.duration) && art.duration > 0
+          ? clamp(targetSeconds, 0, art.duration)
+          : Math.max(0, targetSeconds);
+
+      art.currentTime = nextTime;
+      currentPlaybackSecondsRef.current = nextTime;
+      setActiveAdState(null);
+
+      if (noticeText) {
+        art.notice.show = noticeText;
+      }
+    },
+    [],
+  );
+  const handleManualSkipAd = useCallback(() => {
+    if (!activeAdSegment) {
+      return;
+    }
+
+    autoSkippedSegmentKeysRef.current.add(getAdSegmentKey(activeAdSegment));
+
+    if (activeAdSegment.kind === "outro") {
+      if (hasNextEpisodeRef.current) {
+        setActiveAdState(null);
+        if (artPlayerRef.current) {
+          artPlayerRef.current.notice.show = "已跳过片尾，进入下一集";
+        }
+        playbackActionsRef.current.playNextEpisode();
+        return;
+      }
+
+      skipToPlaybackTime(activeAdSegment.end, "已跳过片尾");
+      return;
+    }
+
+    skipToPlaybackTime(
+      activeAdSegment.end + 0.2,
+      activeAdSegment.kind === "intro" ? "已跳过片头" : "已跳过广告",
+    );
+  }, [activeAdSegment, skipToPlaybackTime]);
+  const getCurrentPlaybackTime = useCallback(
+    () => artPlayerRef.current?.currentTime ?? currentPlaybackSecondsRef.current,
+    [],
+  );
+  const getCurrentPlaybackDuration = useCallback(() => {
+    const duration = artPlayerRef.current?.duration;
+    return typeof duration === "number" && Number.isFinite(duration) && duration > 0
+      ? duration
+      : currentPlaybackDurationRef.current;
+  }, []);
   const uploadPlaybackProgress = useCallback(() => {
     const art = artPlayerRef.current;
     const currentProgressTarget = progressTargetRef.current;
@@ -1712,6 +1964,21 @@ export function PlayPageShell({
                   createHlsBufferConfig(isStrongBuffering),
                 );
 
+                hls.on(Hls.Events.LEVEL_LOADED, (_event, data) => {
+                  const fragments = (data.details?.fragments ?? []).map((frag) => ({
+                    start: frag.start,
+                    duration: frag.duration,
+                    cc: frag.cc,
+                    url: frag.url,
+                    relurl: frag.relurl,
+                  }));
+                  const detected = detectM3u8AdSegments(fragments);
+                  detectedAdSegmentsRef.current = detected;
+                  setDetectedAdState({
+                    contextKey: playbackAdContextKeyRef.current,
+                    segments: detected,
+                  });
+                });
                 hls.loadSource(url);
                 hls.attachMedia(video);
                 hls.on(Hls.Events.ERROR, (_event, data) => {
@@ -1794,6 +2061,7 @@ export function PlayPageShell({
 
           if (Number.isFinite(art.duration) && art.duration > 0) {
             currentPlaybackDurationRef.current = art.duration;
+            updateDetectedIntroOutroRef.current(art.duration);
           }
           const resumeTimeSeconds =
             currentPlaybackSecondsRef.current ||
@@ -1816,11 +2084,91 @@ export function PlayPageShell({
         art.on("video:durationchange", () => {
           if (Number.isFinite(art.duration) && art.duration > 0) {
             currentPlaybackDurationRef.current = art.duration;
+            updateDetectedIntroOutroRef.current(art.duration);
           }
         });
         art.on("video:timeupdate", () => {
           currentPlaybackSecondsRef.current = art.currentTime;
           preloadUpcomingDanmakuSegmentsRef.current();
+
+          const rule = adSkipRuleRef.current;
+          const seriesCfg = seriesAdConfigRef.current;
+          const detectedIo = detectedIntroOutroRef.current;
+          const effective = resolveEffectiveAdSkipSettings(
+            rule,
+            seriesCfg,
+            detectedIo,
+          );
+
+          if (effective.skipMode === "off") {
+            setActiveAdState((prev) => (prev ? null : prev));
+            return;
+          }
+
+          const merged = mergeAdSkipSegments(
+            detectedAdSegmentsRef.current,
+            rule,
+            seriesCfg,
+            Number.isFinite(art.duration) && art.duration > 0
+              ? art.duration
+              : undefined,
+            detectedIo,
+          );
+          const active = findActiveAdSegment(merged, art.currentTime);
+
+          if (!active) {
+            setActiveAdState((prev) => (prev ? null : prev));
+            return;
+          }
+
+          const key = getAdSegmentKey(active);
+
+          if (effective.skipMode === "auto" && !autoSkippedSegmentKeysRef.current.has(key)) {
+            autoSkippedSegmentKeysRef.current.add(key);
+
+            if (active.kind === "outro") {
+              if (hasNextEpisodeRef.current) {
+                art.notice.show = "已自动跳过片尾，进入下一集";
+                setActiveAdState(null);
+                playbackActionsRef.current.playNextEpisode();
+                return;
+              }
+
+              const targetTime =
+                Number.isFinite(art.duration) && art.duration > 0
+                  ? art.duration
+                  : active.end;
+              art.currentTime = targetTime;
+              currentPlaybackSecondsRef.current = targetTime;
+              art.notice.show = "已自动跳过片尾";
+              setActiveAdState(null);
+              return;
+            }
+
+            const targetTime =
+              Number.isFinite(art.duration) && art.duration > 0
+                ? Math.min(art.duration, active.end + 0.2)
+                : active.end + 0.2;
+            art.currentTime = targetTime;
+            currentPlaybackSecondsRef.current = targetTime;
+            art.notice.show =
+              active.kind === "intro"
+                ? "已自动跳过片头"
+                : `已自动跳过 ${Math.max(1, Math.round(active.end - active.start))} 秒广告`;
+            setActiveAdState(null);
+            return;
+          }
+
+          const ctxKey = playbackAdContextKeyRef.current;
+          const remainingSeconds = Math.max(1, Math.ceil(active.end - art.currentTime));
+          setActiveAdState((prev) =>
+            prev &&
+            prev.contextKey === ctxKey &&
+            getAdSegmentKey(prev.segment) === key &&
+            prev.remainingSeconds === remainingSeconds
+              ? prev
+              : { contextKey: ctxKey, segment: active, remainingSeconds },
+          );
         });
         art.on("video:loadeddata", () => capturePlaybackCoverRef.current(art));
         art.on("video:seeked", () => {
@@ -2356,6 +2704,33 @@ export function PlayPageShell({
               data-mixtv-artplayer="floating-glass-controls"
               className="absolute inset-0 z-20 h-full w-full bg-black"
             />
+            {activeAdSegment && effectiveAdSkipSettings.skipMode !== "off" ? (
+              <button
+                type="button"
+                onClick={handleManualSkipAd}
+                className="absolute right-4 bottom-20 z-30 inline-flex cursor-pointer items-center gap-2 rounded-full border border-white/25 bg-black/75 px-4 py-2 text-xs font-medium text-white shadow-lg backdrop-blur-md transition-colors hover:bg-black/90"
+              >
+                <FastForwardOutlined />
+                <span>
+                  {activeAdSegment.kind === "intro"
+                    ? `跳过片头 (${activeAdRemainingSeconds}s)`
+                    : activeAdSegment.kind === "outro"
+                      ? hasNextEpisode
+                        ? `跳过片尾 · 下一集 (${activeAdRemainingSeconds}s)`
+                        : `跳过片尾 (${activeAdRemainingSeconds}s)`
+                      : `跳过广告 (${activeAdRemainingSeconds}s)`}
+                </span>
+                <span className="text-white/70">
+                  {activeAdSegment.source === "detected"
+                    ? "自动检测"
+                    : activeAdSegment.kind === "intro" || activeAdSegment.kind === "outro"
+                      ? activeAdSegment.scope === "series"
+                        ? "本剧"
+                        : "当前源"
+                      : activeAdSegment.label || "自定义"}
+                </span>
+              </button>
+            ) : null}
             <div className="pointer-events-none absolute inset-0 bg-linear-to-b from-transparent via-transparent to-black/30" />
           </div>
           {playbackError ? (
@@ -2417,16 +2792,45 @@ export function PlayPageShell({
                   {playbackData.title}
                 </h2>
               </div>
-              <Button
-                aria-pressed={isFavorite}
-                disabled={isFavoritePending}
-                size="small"
-                type={isFavorite ? "primary" : "default"}
-                onClick={toggleFavorite}
-              >
-                {isFavorite ? <HeartFilled /> : <HeartOutlined />}
-                {isFavorite ? "已收藏" : "收藏"}
-              </Button>
+              <div className="flex flex-wrap items-center gap-2">
+                {(() => {
+                  const activeCount =
+                    mergeAdSkipSegments(
+                      detectedAdSegments,
+                      adSkipRule,
+                      seriesAdConfig,
+                      undefined,
+                      detectedIntroOutro,
+                    ).length + (effectiveAdSkipSettings.outroSeconds > 0 ? 1 : 0);
+                  const modeLabel =
+                    effectiveAdSkipSettings.skipMode === "auto"
+                      ? "自动"
+                      : effectiveAdSkipSettings.skipMode === "manual"
+                        ? "手动"
+                        : "关";
+
+                  return (
+                    <Button
+                      size="small"
+                      type="default"
+                      onClick={() => setAdSkipModalOpen(true)}
+                    >
+                      <ScissorOutlined />
+                      {`自动跳过 · ${modeLabel}${activeCount > 0 ? ` (${activeCount})` : ""}`}
+                    </Button>
+                  );
+                })()}
+                <Button
+                  aria-pressed={isFavorite}
+                  disabled={isFavoritePending}
+                  size="small"
+                  type={isFavorite ? "primary" : "default"}
+                  onClick={toggleFavorite}
+                >
+                  {isFavorite ? <HeartFilled /> : <HeartOutlined />}
+                  {isFavorite ? "已收藏" : "收藏"}
+                </Button>
+              </div>
             </div>
 
             <div className="mt-4 flex flex-wrap gap-2">
@@ -2456,6 +2860,26 @@ export function PlayPageShell({
           </div>
         </section>
       </div>
+      <AdSkipSettingsModal
+        open={adSkipModalOpen}
+        onClose={() => setAdSkipModalOpen(false)}
+        sourceKey={currentSourceKey}
+        sourceName={currentSourceName}
+        seriesTitle={playbackData.title}
+        seriesKey={currentSeriesAdKey}
+        rule={adSkipRule}
+        seriesConfig={seriesAdConfig}
+        detectedSegments={detectedAdSegments}
+        detectedIntroOutro={detectedIntroOutro}
+        getCurrentTime={getCurrentPlaybackTime}
+        getDuration={getCurrentPlaybackDuration}
+        onRuleChange={handleAdSkipRuleChange}
+        onSeriesConfigChange={handleSeriesAdConfigChange}
+        onJumpToTime={(seconds) => {
+          skipToPlaybackTime(seconds, "已跳至广告结束");
+          setAdSkipModalOpen(false);
+        }}
+      />
     </div>
   );
 }

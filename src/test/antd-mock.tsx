@@ -24,6 +24,8 @@ type MockFormInstance = {
   getFieldValue: (name: string) => unknown;
   getFieldsValue: () => MockFormValues;
   registerRules: (name: string, rules: MockFormRule[]) => () => void;
+  resetFields: () => void;
+  setFieldValue: (name: string, value: unknown) => void;
   setFieldsValue: (values: MockFormValues) => void;
   subscribe: (listener: () => void) => () => void;
   validateFields: (values: MockFormValues) => Promise<boolean>;
@@ -43,6 +45,14 @@ function createMockFormInstance(): MockFormInstance {
       return () => {
         rulesByName.delete(name);
       };
+    },
+    resetFields: () => {
+      values = {};
+      listeners.forEach((listener) => listener());
+    },
+    setFieldValue: (name, value) => {
+      values = { ...values, [name]: value };
+      listeners.forEach((listener) => listener());
     },
     setFieldsValue: (nextValues) => {
       values = { ...values, ...nextValues };
@@ -567,6 +577,33 @@ export function createAntdMock({ message = {} }: AntdMockOptions = {}) {
       </div>
     ) : null;
 
+  const Segmented = ({
+    onChange,
+    options = [],
+    value,
+  }: {
+    onChange?: (value: string | number) => void;
+    options?: Array<{ label: ReactNode; value: string | number } | string | number>;
+    value?: string | number;
+  }) => (
+    <div role="radiogroup">
+      {options.map((option) => {
+        const optValue = typeof option === "object" && option !== null ? option.value : option;
+        const optLabel = typeof option === "object" && option !== null ? option.label : String(option);
+        return (
+          <button
+            key={String(optValue)}
+            type="button"
+            data-selected={String(optValue === value)}
+            onClick={() => onChange?.(optValue)}
+          >
+            {optLabel}
+          </button>
+        );
+      })}
+    </div>
+  );
+
   const Select = ({
     "aria-label": ariaLabel,
     disabled,
@@ -747,6 +784,7 @@ export function createAntdMock({ message = {} }: AntdMockOptions = {}) {
     Input,
     InputNumber,
     Modal,
+    Segmented,
     Select,
     Space,
     Spin,
