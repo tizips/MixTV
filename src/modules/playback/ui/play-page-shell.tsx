@@ -375,6 +375,72 @@ function getPlaybackQualityTagColor(quality?: string) {
   return "default";
 }
 
+function getPlaybackQualityRank(quality?: string): number {
+  const normalized = quality?.trim().toUpperCase();
+
+  if (!normalized) {
+    return 0;
+  }
+
+  if (normalized === "4K" || normalized === "2160P") {
+    return 6;
+  }
+
+  if (normalized === "2K" || normalized === "1440P") {
+    return 5;
+  }
+
+  if (normalized === "1080P" || normalized === "蓝光") {
+    return 4;
+  }
+
+  if (
+    normalized === "720P" ||
+    normalized === "超清" ||
+    normalized === "高清" ||
+    normalized === "HD"
+  ) {
+    return 3;
+  }
+
+  if (normalized === "480P" || normalized === "标清" || normalized === "SD") {
+    return 2;
+  }
+
+  return 1;
+}
+
+function getPlaybackSourceSortPing(ping?: number): number {
+  return typeof ping === "number" && Number.isFinite(ping) && ping >= 0
+    ? ping
+    : Number.POSITIVE_INFINITY;
+}
+
+function sortPlaybackSourceOptions(
+  sources: PlaybackSourceOption[],
+  detectedQualityBySource: Record<string, string>,
+): PlaybackSourceOption[] {
+  return [...sources].sort((left, right) => {
+    const leftQuality =
+      detectedQualityBySource[`${left.key}:${left.id}`] ??
+      left.quality?.trim();
+    const rightQuality =
+      detectedQualityBySource[`${right.key}:${right.id}`] ??
+      right.quality?.trim();
+    const qualityDiff =
+      getPlaybackQualityRank(rightQuality) - getPlaybackQualityRank(leftQuality);
+
+    if (qualityDiff !== 0) {
+      return qualityDiff;
+    }
+
+    return (
+      getPlaybackSourceSortPing(left.ping) -
+      getPlaybackSourceSortPing(right.ping)
+    );
+  });
+}
+
 function readClientPlaybackSourcePing(startedAt: number) {
   return Math.max(0, Math.round(performance.now() - startedAt));
 }
@@ -1193,6 +1259,22 @@ export function PlayPageShell({
 
     return { id: progressId, source: progressSource };
   }, [playbackData]);
+  const sortedPlaybackSourceOptions = useMemo(
+    () =>
+      sortPlaybackSourceOptions(
+        playbackSourceOptions,
+        detectedQualityBySource,
+      ),
+    [detectedQualityBySource, playbackSourceOptions],
+  );
+  const sortedPlaceholderSourceOptions = useMemo(
+    () =>
+      sortPlaybackSourceOptions(
+        placeholderSourceOptions,
+        detectedQualityBySource,
+      ),
+    [detectedQualityBySource, placeholderSourceOptions],
+  );
   const progressTargetRef = useRef(progressTarget);
   const playbackActionsRef = useRef<{
     skipPlayback: (seconds: number) => void;
@@ -2596,8 +2678,8 @@ export function PlayPageShell({
   const playbackTabs = [
     {
       children: (
-        <div className="grid gap-4 p-4 md:p-5">
-          <div className="grid grid-cols-[minmax(0,1fr)_2rem] items-center gap-2">
+        <div className="flex min-h-0 flex-1 flex-col gap-4 p-4 md:p-5">
+          <div className="grid shrink-0 grid-cols-[minmax(0,1fr)_2rem] items-center gap-2">
             <div className="flex min-w-0 gap-2 overflow-x-auto [-ms-overflow-style:none] [scrollbar-width:none] [&::-webkit-scrollbar]:hidden">
               {episodeGroups.map((group) => (
                 <Button
@@ -2626,9 +2708,9 @@ export function PlayPageShell({
             </Button>
           </div>
 
-          <Divider size="small" className="m-0" />
+          <Divider size="small" className="m-0 shrink-0" />
 
-          <div className="grid max-h-107.5 grid-cols-5 gap-2 overflow-y-auto pr-1 sm:grid-cols-6 xl:grid-cols-5">
+          <div className="grid max-h-107.5 min-h-0 flex-1 content-start grid-cols-5 gap-2 overflow-y-auto pr-1 sm:grid-cols-6 xl:max-h-none xl:grid-cols-5">
             {visibleEpisodes.map((episode) => (
               <button
                 key={episode.number}
@@ -2654,10 +2736,10 @@ export function PlayPageShell({
     },
     {
       children: (
-        <div className="grid max-h-122.5 gap-3 overflow-y-auto p-4 pr-3 md:p-5 md:pr-4">
-          {playbackSourceOptions.length > 0 && (
+        <div className="flex max-h-122.5 min-h-0 flex-1 flex-col gap-3 overflow-y-auto p-4 pr-3 md:p-5 md:pr-4 xl:max-h-none">
+          {sortedPlaybackSourceOptions.length > 0 && (
             <>
-              {playbackSourceOptions.map((source) => {
+              {sortedPlaybackSourceOptions.map((source) => {
                 const isCurrentSource =
                   source.key === playbackData?.progress_source &&
                   source.id === playbackData?.progress_id;
@@ -2772,7 +2854,7 @@ export function PlayPageShell({
                     aria-label="可用片源列表"
                     className="grid w-full grid-cols-1 gap-3 sm:grid-cols-2 xl:grid-cols-3 2xl:grid-cols-4"
                   >
-                    {placeholderSourceOptions.map((source) => {
+                    {sortedPlaceholderSourceOptions.map((source) => {
                       const sourceName =
                         source.name.trim() ||
                         source.source_name.trim() ||
@@ -2920,38 +3002,41 @@ export function PlayPageShell({
             <p className="px-1 text-sm text-red-300">{playbackError}</p>
           ) : null}
 
-          <div className="liquid-glass-elevated overflow-hidden rounded-2xl">
-            <div
-              role="tablist"
-              aria-label="播放侧栏"
-              className="grid grid-cols-2 border-b border-(--ant-color-border)"
-            >
-              {playbackTabs.map((tab) => (
-                <button
-                  key={tab.key}
-                  type="button"
-                  role="tab"
-                  aria-selected={selectedTabKey === tab.key}
-                  aria-controls={`playback-tab-panel-${tab.key}`}
-                  id={`playback-tab-${tab.key}`}
-                  className="min-w-0 cursor-pointer border-0 bg-transparent p-0 text-inherit outline-none focus-visible:ring-2 focus-visible:ring-accent/40 focus-visible:ring-inset"
-                  onClick={() => selectPlaybackTab(tab.key)}
-                >
-                  {renderPlaybackTabLabel({
-                    glowClassName: tab.glowClassName,
-                    icon: tab.icon,
-                    isSelected: selectedTabKey === tab.key,
-                    title: tab.title,
-                  })}
-                </button>
-              ))}
-            </div>
-            <div
-              role="tabpanel"
-              id={`playback-tab-panel-${activePlaybackTab.key}`}
-              aria-labelledby={`playback-tab-${activePlaybackTab.key}`}
-            >
-              {activePlaybackTab.children}
+          <div className="liquid-glass-elevated overflow-hidden rounded-2xl xl:relative">
+            <div className="flex flex-col xl:absolute xl:inset-0">
+              <div
+                role="tablist"
+                aria-label="播放侧栏"
+                className="grid shrink-0 grid-cols-2 border-b border-(--ant-color-border)"
+              >
+                {playbackTabs.map((tab) => (
+                  <button
+                    key={tab.key}
+                    type="button"
+                    role="tab"
+                    aria-selected={selectedTabKey === tab.key}
+                    aria-controls={`playback-tab-panel-${tab.key}`}
+                    id={`playback-tab-${tab.key}`}
+                    className="min-w-0 cursor-pointer border-0 bg-transparent p-0 text-inherit outline-none focus-visible:ring-2 focus-visible:ring-accent/40 focus-visible:ring-inset"
+                    onClick={() => selectPlaybackTab(tab.key)}
+                  >
+                    {renderPlaybackTabLabel({
+                      glowClassName: tab.glowClassName,
+                      icon: tab.icon,
+                      isSelected: selectedTabKey === tab.key,
+                      title: tab.title,
+                    })}
+                  </button>
+                ))}
+              </div>
+              <div
+                role="tabpanel"
+                id={`playback-tab-panel-${activePlaybackTab.key}`}
+                aria-labelledby={`playback-tab-${activePlaybackTab.key}`}
+                className="flex min-h-0 flex-1 flex-col"
+              >
+                {activePlaybackTab.children}
+              </div>
             </div>
           </div>
         </section>

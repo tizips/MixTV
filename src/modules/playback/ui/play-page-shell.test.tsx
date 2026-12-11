@@ -2090,4 +2090,109 @@ describe("PlayPageShell client playback cover", () => {
     });
   });
 
+  it("sorts switch-source options by quality descending then latency ascending and stretches sidebar height", async () => {
+    let now = 0;
+    const probeResolvers = new Map<string, () => void>();
+    vi.spyOn(performance, "now").mockImplementation(() => now);
+    const fetchMock = vi.fn(async (input: RequestInfo | URL) => {
+      const url = typeof input === "string" ? input : input instanceof URL ? input.toString() : input.url;
+
+      if (url === `/api/play/sources?index=${encodeURIComponent("2026:tv:资源站标题")}&keyword=${encodeURIComponent("资源站标题")}`) {
+        return new Response(
+          [
+            'event: start\ndata: {"total":4}',
+            'event: result\ndata: {"id":"s720","key":"s720","name":"Source 720P","probe_url":"https://s720.test/probe","quality":"720P","source_name":"Source 720P","total_episodes":1}',
+            'event: result\ndata: {"id":"s1080-slow","key":"s1080-slow","name":"Source 1080P Slow","probe_url":"https://s1080slow.test/probe","quality":"1080P","source_name":"Source 1080P Slow","total_episodes":1}',
+            'event: result\ndata: {"id":"s1080-fast","key":"s1080-fast","name":"Source 1080P Fast","probe_url":"https://s1080fast.test/probe","quality":"1080P","source_name":"Source 1080P Fast","total_episodes":1}',
+            'event: result\ndata: {"id":"s4k","key":"s4k","name":"Source 4K","quality":"4K","source_name":"Source 4K","total_episodes":1}',
+            'event: complete\ndata: {"completed":4,"total":4}',
+          ].join("\n\n") + "\n\n",
+          { headers: { "Content-Type": "text/event-stream" } },
+        );
+      }
+
+      if (url.startsWith("https://s720.test/probe")) {
+        return new Promise<Response>((resolve) => {
+          probeResolvers.set("s720", () => resolve(new Response(null, { status: 204 })));
+        });
+      }
+      if (url.startsWith("https://s1080slow.test/probe")) {
+        return new Promise<Response>((resolve) => {
+          probeResolvers.set("s1080slow", () => resolve(new Response(null, { status: 204 })));
+        });
+      }
+      if (url.startsWith("https://s1080fast.test/probe")) {
+        return new Promise<Response>((resolve) => {
+          probeResolvers.set("s1080fast", () => resolve(new Response(null, { status: 204 })));
+        });
+      }
+
+      return new Response(JSON.stringify({ favorites: [] }));
+    });
+    vi.stubGlobal("fetch", fetchMock);
+
+    const host = document.createElement("div");
+    document.body.append(host);
+    const root = createRoot(host);
+
+    await act(async () => {
+      root.render(<PlayPageShell initialData={createInitialData()} />);
+    });
+    await act(async () => {
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+
+    await act(async () => {
+      now = 50;
+      probeResolvers.get("s720")?.();
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    await act(async () => {
+      now = 400;
+      probeResolvers.get("s1080slow")?.();
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    await act(async () => {
+      now = 90;
+      probeResolvers.get("s1080fast")?.();
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+
+    const sourcesTab = [...host.querySelectorAll('button[role="tab"]')]
+      .find((button) => button.textContent?.includes("换源")) as HTMLButtonElement | undefined;
+    if (!sourcesTab) {
+      throw new Error("Playback sources tab was not rendered");
+    }
+
+    await act(async () => {
+      sourcesTab.click();
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+
+    const sourcesPanel = host.querySelector("#playback-tab-panel-sources");
+    expect(sourcesPanel?.parentElement?.className).toContain("xl:inset-0");
+    expect(sourcesPanel?.parentElement?.parentElement?.className).toContain("xl:relative");
+
+    const sourceListContainer = sourcesPanel?.firstElementChild;
+    expect(sourceListContainer?.className).toContain("xl:max-h-none");
+
+    const orderedNames = [...(sourceListContainer?.querySelectorAll("button") ?? [])].map(
+      (btn) => btn.querySelector(".truncate")?.textContent?.trim(),
+    );
+    expect(orderedNames).toEqual([
+      "Source 4K",
+      "Source 1080P Fast",
+      "Source 1080P Slow",
+      "Source 720P",
+    ]);
+
+    act(() => {
+      root.unmount();
+    });
+  });
 });
