@@ -350,20 +350,28 @@ async function readStoredVideoSources(store: VideoSourceStore): Promise<VideoSou
   return toVideoSourceCollection(sources);
 }
 
-async function saveVideoSourceRecord(source: VideoSourceItem, store: VideoSourceStore) {
+async function saveVideoSourceRecord(
+  source: VideoSourceItem,
+  store: VideoSourceStore,
+  { updateWeight = true }: { updateWeight?: boolean } = {},
+) {
+  const conflictAssignments = [
+    "name = EXCLUDED.name",
+    "api_url = EXCLUDED.api_url",
+    "no = EXCLUDED.no",
+    "status = EXCLUDED.status",
+    "adult = EXCLUDED.adult",
+    "type = EXCLUDED.type",
+    ...(updateWeight ? ["weight = EXCLUDED.weight"] : []),
+    "validity = EXCLUDED.validity",
+    "updated_at = EXCLUDED.updated_at",
+  ].join(",\n       ");
+
   await store.query(
     `INSERT INTO video_sources (key, name, api_url, no, status, adult, type, weight, validity, updated_at)
      VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)
      ON CONFLICT (key) DO UPDATE SET
-       name = EXCLUDED.name,
-       api_url = EXCLUDED.api_url,
-       no = EXCLUDED.no,
-       status = EXCLUDED.status,
-       adult = EXCLUDED.adult,
-       type = EXCLUDED.type,
-       weight = EXCLUDED.weight,
-       validity = EXCLUDED.validity,
-       updated_at = EXCLUDED.updated_at`,
+       ${conflictAssignments}`,
     [
       source.key,
       source.name,
@@ -377,6 +385,10 @@ async function saveVideoSourceRecord(source: VideoSourceItem, store: VideoSource
       source.updatedAt,
     ],
   );
+}
+
+async function saveSyncedVideoSourceRecord(source: VideoSourceItem, store: VideoSourceStore) {
+  await saveVideoSourceRecord(source, store, { updateWeight: false });
 }
 
 async function deleteVideoSourceRecord(key: string, store: VideoSourceStore) {
@@ -538,14 +550,14 @@ export async function syncVideoSourcesFromConfigContent(
           weight: 50,
         };
 
-    await saveVideoSourceRecord(synced, store);
+    await saveSyncedVideoSourceRecord(synced, store);
     syncedByKey.set(source.key, synced);
   }
 
   for (const source of current) {
     if (!configKeys.has(source.key) && source.no !== 0) {
       const synced = { ...source, no: 0 };
-      await saveVideoSourceRecord(synced, store);
+      await saveSyncedVideoSourceRecord(synced, store);
       syncedByKey.set(source.key, synced);
     }
   }

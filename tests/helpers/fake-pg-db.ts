@@ -142,7 +142,9 @@ export function createFakePgDb(seed: FakePgSeed = {}): DbPort & {
         updated_at: updatedAt ?? null,
       };
       if (idx >= 0) {
-        state.video_sources[idx] = row;
+        state.video_sources[idx] = sql.includes("weight = EXCLUDED.weight")
+          ? row
+          : { ...row, weight: state.video_sources[idx].weight };
       } else {
         state.video_sources.push(row);
       }

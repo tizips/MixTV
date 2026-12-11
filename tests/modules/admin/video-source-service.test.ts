@@ -316,4 +316,55 @@ describe("video source service", () => {
       no: 0,
     });
   });
+
+  it("never overwrites existing source weight during config sync even if api_site includes weight", async () => {
+    const store = createFakePgDb({
+      video_sources: [
+        {
+          adult: false,
+          api_url: "https://old.test/api",
+          key: "dyttzyapi.com",
+          name: "Old Name",
+          no: 5,
+          status: "enabled",
+          type: "normal",
+          updated_at: "2026-05-14T00:00:00.000Z",
+          validity: "valid",
+          weight: 99,
+        },
+      ],
+    });
+
+    const synced = await syncVideoSourcesFromConfigContent(
+      JSON.stringify({
+        api_site: {
+          "dyttzyapi.com": {
+            api: "https://new.test/api",
+            name: "🎬电影天堂",
+            weight: 10,
+          },
+        },
+      }),
+      store,
+    );
+
+    expect(synced.sources.find((source) => source.key === "dyttzyapi.com")).toMatchObject({
+      apiUrl: "https://new.test/api",
+      name: "🎬电影天堂",
+      no: 1,
+      weight: 99,
+    });
+    expect(store.state.video_sources[0]).toMatchObject({
+      key: "dyttzyapi.com",
+      weight: 99,
+    });
+
+    const insertSqlCalls = store.queryMock.mock.calls
+      .map(([sql]) => String(sql))
+      .filter((sql) => sql.startsWith("INSERT INTO video_sources"));
+    expect(insertSqlCalls.length).toBeGreaterThan(0);
+    for (const sql of insertSqlCalls) {
+      expect(sql).not.toContain("weight = EXCLUDED.weight");
+    }
+  });
 });
