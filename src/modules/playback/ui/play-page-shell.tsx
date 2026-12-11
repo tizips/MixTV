@@ -12,6 +12,7 @@ import {
   HeartOutlined,
   NumberOutlined,
   PlaySquareFilled,
+  ReloadOutlined,
   RightOutlined,
   ScissorOutlined,
   SortAscendingOutlined,
@@ -132,6 +133,7 @@ type PlaybackSourceOption = {
   key: string;
   name: string;
   ping?: number;
+  pingStatus?: "probing" | "done" | "failed";
   probe_url?: string;
   quality?: string;
   source_name: string;
@@ -298,13 +300,29 @@ function createPlayUrl(input: { id: string; source: string }) {
   return `/play?${searchParams.toString()}`;
 }
 
-function createPlaybackSourcesUrl(input: { index: string; keyword: string }) {
+function createPlaybackSourcesUrl(input: {
+  index: string;
+  keyword: string;
+  refresh?: boolean;
+}) {
   const searchParams = new URLSearchParams({
     index: input.index.trim(),
     keyword: input.keyword.trim(),
   });
 
+  if (input.refresh) {
+    searchParams.set("refresh", "1");
+  }
+
   return `/api/play/sources?${searchParams.toString()}`;
+}
+
+function formatPlaybackSourcePingLabel(source: PlaybackSourceOption) {
+  if (source.pingStatus === "probing" && source.ping === undefined) {
+    return "测速中...";
+  }
+
+  return formatPlaybackSourcePing(source.ping);
 }
 
 function formatPlaybackSourcePing(ping: unknown) {
@@ -474,19 +492,26 @@ async function measurePlaybackSourcePing(
     return undefined;
   }
 
+  const probeController = new AbortController();
+  const handleAbort = () => probeController.abort();
+  signal.addEventListener("abort", handleAbort, { once: true });
+  const timeoutHandle = setTimeout(() => probeController.abort(), 5000);
   const startedAt = performance.now();
 
   try {
     await fetch(probeUrl, {
       cache: "no-store",
       mode: "no-cors",
-      signal,
+      signal: probeController.signal,
     });
   } catch {
     return undefined;
+  } finally {
+    clearTimeout(timeoutHandle);
+    signal.removeEventListener("abort", handleAbort);
   }
 
-  if (signal.aborted) {
+  if (signal.aborted || probeController.signal.aborted) {
     return undefined;
   }
 
@@ -498,13 +523,17 @@ function upsertPlaybackSourceOption(
   seen: Map<string, PlaybackSourceOption>,
   setOptions: (sources: PlaybackSourceOption[]) => void,
   signal: AbortSignal,
-) {
+): Promise<void> {
   const key = `${source.key}:${source.id}`;
-  seen.set(key, source);
+  const hasProbeUrl = Boolean(createPlaybackSourceProbeUrl(source));
+  seen.set(key, {
+    ...source,
+    pingStatus: hasProbeUrl ? "probing" : "failed",
+  });
   setOptions(Array.from(seen.values()));
 
-  void measurePlaybackSourcePing(source, signal).then((ping) => {
-    if (signal.aborted || ping === undefined) {
+  return measurePlaybackSourcePing(source, signal).then((ping) => {
+    if (signal.aborted) {
       return;
     }
 
@@ -514,7 +543,11 @@ function upsertPlaybackSourceOption(
       return;
     }
 
-    seen.set(key, { ...current, ping });
+    seen.set(key, {
+      ...current,
+      ...(ping === undefined ? {} : { ping }),
+      pingStatus: ping === undefined ? "failed" : "done",
+    });
     setOptions(Array.from(seen.values()));
   });
 }
@@ -983,6 +1016,7 @@ async function readPlaybackSourceOptions(
   response: Response,
   onResult: (source: PlaybackSourceOption) => void,
   signal?: AbortSignal,
+  onError?: (message: string) => void,
 ) {
   if (!response.ok || !response.body) {
     return;
@@ -1018,7 +1052,87 @@ async function readPlaybackSourceOptions(
           source_name: event.data.source_name,
           total_episodes: event.data.total_episodes,
         });
+      } else if (event.event === "error") {
+        onError?.(
+          event.data.message?.trim() || "加载可用片源失败，请稍后重试。",
+        );
       }
+    }
+  }
+}
+
+async function fetchPlaybackSourcesStream({
+  index,
+  keyword,
+  refresh,
+  signal,
+  onOptionsChange,
+  onError,
+  onSettled,
+}: {
+  index: string;
+  keyword: string;
+  refresh: boolean;
+  signal: AbortSignal;
+  onOptionsChange: (sources: PlaybackSourceOption[]) => void;
+  onError?: (message: string) => void;
+  onSettled?: () => void;
+}) {
+  const seen = new Map<string, PlaybackSourceOption>();
+  const pingPromises: Array<Promise<void>> = [];
+
+  try {
+    const response = await fetch(
+      createPlaybackSourcesUrl({
+        index,
+        keyword,
+        refresh,
+      }),
+      {
+        headers: { Accept: "text/event-stream" },
+        signal,
+      },
+    );
+
+    if (!response.ok) {
+      throw new Error("加载可用片源失败，请稍后重试。");
+    }
+
+    let streamErrorMessage: string | null = null;
+
+    await readPlaybackSourceOptions(
+      response,
+      (source) => {
+        pingPromises.push(
+          upsertPlaybackSourceOption(source, seen, onOptionsChange, signal),
+        );
+      },
+      signal,
+      (errMessage) => {
+        streamErrorMessage = errMessage;
+      },
+    );
+
+    if (streamErrorMessage) {
+      throw new Error(streamErrorMessage);
+    }
+
+    if (refresh && pingPromises.length > 0) {
+      await Promise.allSettled(pingPromises);
+    }
+  } catch (error) {
+    if (signal.aborted) {
+      return;
+    }
+
+    const errorMessage =
+      error instanceof Error && error.message
+        ? error.message
+        : "重新搜索片源失败，请稍后重试。";
+    onError?.(errorMessage);
+  } finally {
+    if (!signal.aborted) {
+      onSettled?.();
     }
   }
 }
@@ -1120,6 +1234,17 @@ export function PlayPageShell({
   const [playbackSourceOptions, setPlaybackSourceOptions] = useState<
     PlaybackSourceOption[]
   >([]);
+  const [isLoadingPlaybackSources, setIsLoadingPlaybackSources] =
+    useState(false);
+  const [isRefreshingPlaybackSources, setIsRefreshingPlaybackSources] =
+    useState(false);
+  const [playbackSourcesError, setPlaybackSourcesError] = useState<
+    string | null
+  >(null);
+  const playbackSourcesAbortControllerRef = useRef<AbortController | null>(
+    null,
+  );
+  const playbackSourcesRequestSeqRef = useRef(0);
   const [placeholderSourceOptions, setPlaceholderSourceOptions] = useState<
     PlaybackSourceOption[]
   >([]);
@@ -1812,46 +1937,106 @@ export function PlayPageShell({
   useEffect(() => {
     uploadPlaybackProgressRef.current = uploadPlaybackProgress;
   }, [uploadPlaybackProgress]);
-  useEffect(() => {
-    if (!playbackData?.index || !playbackData.title.trim()) {
+  const handleRefreshPlaybackSources = useCallback(() => {
+    const index = playbackData?.index?.trim();
+    const keyword = playbackData?.title.trim();
+
+    if (
+      !index ||
+      !keyword ||
+      isRefreshingPlaybackSources ||
+      isSourceSwitching
+    ) {
       return;
     }
 
+    playbackSourcesAbortControllerRef.current?.abort();
     const controller = new AbortController();
-    const seen = new Map<string, PlaybackSourceOption>();
-    void Promise.resolve().then(() => {
-      if (!controller.signal.aborted) {
-        setPlaybackSourceOptions([]);
+    playbackSourcesAbortControllerRef.current = controller;
+    const requestSeq = ++playbackSourcesRequestSeqRef.current;
+
+    setPlaybackSourcesError(null);
+    setIsLoadingPlaybackSources(true);
+    setIsRefreshingPlaybackSources(true);
+    setPlaybackSourceOptions([]);
+
+    void fetchPlaybackSourcesStream({
+      index,
+      keyword,
+      refresh: true,
+      signal: controller.signal,
+      onOptionsChange: (sources) => {
+        if (playbackSourcesRequestSeqRef.current === requestSeq) {
+          setPlaybackSourceOptions(sources);
+        }
+      },
+      onError: (errorMessage) => {
+        if (playbackSourcesRequestSeqRef.current === requestSeq) {
+          setPlaybackSourcesError(errorMessage);
+          message.error(errorMessage);
+        }
+      },
+      onSettled: () => {
+        if (playbackSourcesRequestSeqRef.current === requestSeq) {
+          setIsLoadingPlaybackSources(false);
+          setIsRefreshingPlaybackSources(false);
+        }
+      },
+    });
+  }, [
+    isRefreshingPlaybackSources,
+    isSourceSwitching,
+    message,
+    playbackData?.index,
+    playbackData?.title,
+  ]);
+  useEffect(() => {
+    const index = playbackData?.index?.trim();
+    const keyword = playbackData?.title.trim();
+
+    if (!index || !keyword) {
+      return;
+    }
+
+    playbackSourcesAbortControllerRef.current?.abort();
+    const controller = new AbortController();
+    playbackSourcesAbortControllerRef.current = controller;
+    const requestSeq = ++playbackSourcesRequestSeqRef.current;
+
+    queueMicrotask(() => {
+      if (
+        controller.signal.aborted ||
+        playbackSourcesRequestSeqRef.current !== requestSeq
+      ) {
+        return;
       }
+
+      setPlaybackSourcesError(null);
+      setIsLoadingPlaybackSources(true);
+      setPlaybackSourceOptions([]);
     });
 
-    void fetch(
-      createPlaybackSourcesUrl({
-        index: playbackData.index,
-        keyword: playbackData.title,
-      }),
-      {
-        headers: { Accept: "text/event-stream" },
-        signal: controller.signal,
+    void fetchPlaybackSourcesStream({
+      index,
+      keyword,
+      refresh: false,
+      signal: controller.signal,
+      onOptionsChange: (sources) => {
+        if (playbackSourcesRequestSeqRef.current === requestSeq) {
+          setPlaybackSourceOptions(sources);
+        }
       },
-    )
-      .then(async (response) => {
-        await readPlaybackSourceOptions(
-          response,
-          (source) => {
-            upsertPlaybackSourceOption(
-              source,
-              seen,
-              setPlaybackSourceOptions,
-              controller.signal,
-            );
-          },
-          controller.signal,
-        );
-      })
-      .catch(() => undefined);
+      onSettled: () => {
+        if (playbackSourcesRequestSeqRef.current === requestSeq) {
+          setIsLoadingPlaybackSources(false);
+          setIsRefreshingPlaybackSources(false);
+        }
+      },
+    });
 
-    return () => controller.abort();
+    return () => {
+      controller.abort();
+    };
   }, [playbackData?.index, playbackData?.title]);
   useEffect(() => {
     if (
@@ -2736,64 +2921,107 @@ export function PlayPageShell({
     },
     {
       children: (
-        <div className="flex max-h-122.5 min-h-0 flex-1 flex-col gap-3 overflow-y-auto p-4 pr-3 md:p-5 md:pr-4 xl:max-h-none">
-          {sortedPlaybackSourceOptions.length > 0 && (
-            <>
-              {sortedPlaybackSourceOptions.map((source) => {
-                const isCurrentSource =
-                  source.key === playbackData?.progress_source &&
-                  source.id === playbackData?.progress_id;
+        <div className="flex max-h-122.5 min-h-0 flex-1 flex-col gap-3 p-4 md:p-5 xl:max-h-none">
+          <div className="flex shrink-0 items-center justify-between gap-2">
+            <span className="truncate text-xs text-default-500">
+              {isRefreshingPlaybackSources
+                ? sortedPlaybackSourceOptions.length > 0
+                  ? `已发现 ${sortedPlaybackSourceOptions.length} 个源，检测中...`
+                  : "正在重新搜索并检测..."
+                : isLoadingPlaybackSources
+                  ? "正在搜索可用源..."
+                  : `共 ${sortedPlaybackSourceOptions.length} 个可用源`}
+            </span>
+            <Button
+              size="small"
+              type="default"
+              disabled={
+                isRefreshingPlaybackSources ||
+                isSourceSwitching ||
+                !playbackData?.index?.trim() ||
+                !playbackData?.title.trim()
+              }
+              onClick={handleRefreshPlaybackSources}
+            >
+              <ReloadOutlined spin={isRefreshingPlaybackSources} />
+              {isRefreshingPlaybackSources ? "检测中..." : "重新搜索测速"}
+            </Button>
+          </div>
+          <Divider size="small" className="m-0 shrink-0" />
+          <div
+            data-playback-source-list=""
+            className="flex min-h-0 flex-1 flex-col gap-3 overflow-y-auto pr-1"
+          >
+            {playbackSourcesError ? (
+              <p className="text-xs text-red-300">{playbackSourcesError}</p>
+            ) : null}
+            {!isLoadingPlaybackSources &&
+            !isRefreshingPlaybackSources &&
+            sortedPlaybackSourceOptions.length === 0 &&
+            !playbackSourcesError ? (
+              <p className="py-6 text-center text-xs text-default-400">
+                暂无可用片源，可点击上方重新搜索测速
+              </p>
+            ) : null}
+            {sortedPlaybackSourceOptions.length > 0 && (
+              <>
+                {sortedPlaybackSourceOptions.map((source) => {
+                  const isCurrentSource =
+                    source.key === playbackData?.progress_source &&
+                    source.id === playbackData?.progress_id;
 
-                return (
-                  <button
-                    key={`${source.key}:${source.id}`}
-                    type="button"
-                    className={`relative grid cursor-pointer gap-3 rounded-xl border p-4 text-left transition-colors ${
-                      isCurrentSource
-                        ? "border-accent bg-accent/12 shadow-sm backdrop-blur-md"
-                        : "liquid-glass-subtle liquid-glass-interactive hover:border-accent"
-                    }`}
-                    disabled={isSourceSwitching}
-                    onClick={() => switchPlaybackSource(source)}
-                  >
-                    {isCurrentSource ? (
-                      <Tag
-                        color="success"
-                        variant="solid"
-                        className="absolute right-3 top-3"
-                      >
-                        当前源
-                      </Tag>
-                    ) : null}
-                    <span className="flex min-w-0 items-center gap-3 pr-16">
-                      <span className="min-w-0 truncate font-medium text-foreground">
-                        {source.name}
-                      </span>
-                    </span>
-                    <span className="flex flex-wrap items-center justify-between gap-3 text-xs text-default-500">
-                      <span className="flex min-w-0 flex-wrap items-center gap-2">
-                        {(() => {
-                          const displayQuality =
-                            detectedQualityBySource[`${source.key}:${source.id}`] ??
-                            source.quality?.trim();
-
-                          return displayQuality ? (
-                            <Tag color={getPlaybackQualityTagColor(displayQuality)}>
-                              {displayQuality}
-                            </Tag>
-                          ) : null;
-                        })()}
-                        <Tag color={getPlaybackSourcePingTagColor(source.ping)}>
-                          延迟 {formatPlaybackSourcePing(source.ping)}
+                  return (
+                    <button
+                      key={`${source.key}:${source.id}`}
+                      data-playback-source-option=""
+                      type="button"
+                      className={`relative grid cursor-pointer gap-3 rounded-xl border p-4 text-left transition-colors ${
+                        isCurrentSource
+                          ? "border-accent bg-accent/12 shadow-sm backdrop-blur-md"
+                          : "liquid-glass-subtle liquid-glass-interactive hover:border-accent"
+                      }`}
+                      disabled={isSourceSwitching}
+                      onClick={() => switchPlaybackSource(source)}
+                    >
+                      {isCurrentSource ? (
+                        <Tag
+                          color="success"
+                          variant="solid"
+                          className="absolute right-3 top-3"
+                        >
+                          当前源
                         </Tag>
+                      ) : null}
+                      <span className="flex min-w-0 items-center gap-3 pr-16">
+                        <span className="min-w-0 truncate font-medium text-foreground">
+                          {source.name}
+                        </span>
                       </span>
-                      <Tag>{source.total_episodes} 集</Tag>
-                    </span>
-                  </button>
-                );
-              })}
-            </>
-          )}
+                      <span className="flex flex-wrap items-center justify-between gap-3 text-xs text-default-500">
+                        <span className="flex min-w-0 flex-wrap items-center gap-2">
+                          {(() => {
+                            const displayQuality =
+                              detectedQualityBySource[`${source.key}:${source.id}`] ??
+                              source.quality?.trim();
+
+                            return displayQuality ? (
+                              <Tag color={getPlaybackQualityTagColor(displayQuality)}>
+                                {displayQuality}
+                              </Tag>
+                            ) : null;
+                          })()}
+                          <Tag color={getPlaybackSourcePingTagColor(source.ping)}>
+                            延迟 {formatPlaybackSourcePingLabel(source)}
+                          </Tag>
+                        </span>
+                        <Tag>{source.total_episodes} 集</Tag>
+                      </span>
+                    </button>
+                  );
+                })}
+              </>
+            )}
+          </div>
         </div>
       ),
       glowClassName: tabGlowClassNames[1],

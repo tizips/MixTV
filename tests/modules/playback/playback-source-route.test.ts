@@ -98,6 +98,28 @@ describe("playback source API route", () => {
     await expect(response.json()).resolves.toEqual({ message: "Unauthorized." });
   });
 
+  it("passes refresh=true when refresh query param is enabled", async () => {
+    authMock.mockResolvedValue({ user: { id: "user-1" } });
+    getPlaybackSourcesMock.mockResolvedValue({ completed: 0, total: 0 });
+
+    const response = await route.GET(
+      new Request(
+        "http://localhost/api/play/sources?index=2026:anime:深空彼岸&keyword=深空彼岸&refresh=1",
+      ),
+    );
+    await response.text();
+
+    expect(response.status).toBe(200);
+    expect(getPlaybackSourcesMock).toHaveBeenCalledWith(
+      { index: "2026:anime:深空彼岸", keyword: "深空彼岸" },
+      expect.objectContaining({
+        onResult: expect.any(Function),
+        onStart: expect.any(Function),
+        refresh: true,
+      }),
+    );
+  });
+
   it("keeps playback source switching out of the source lookup route", () => {
     expect("POST" in route).toBe(false);
   });

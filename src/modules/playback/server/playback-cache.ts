@@ -309,6 +309,20 @@ export async function readPlaybackSourcesCacheEntry(cacheStore: PlaybackCacheSto
   }
 }
 
+export async function deletePlaybackSourcesCacheEntry(
+  cacheStore: PlaybackCacheStore,
+  cacheKey: string,
+) {
+  try {
+    await cacheStore.query(
+      "DELETE FROM playback_sources_cache WHERE cache_key = $1",
+      [cacheKey],
+    );
+  } catch {
+    // Ignore cache delete failures.
+  }
+}
+
 export async function savePlaybackSourcesCacheEntry(
   cacheStore: PlaybackCacheStore,
   cacheKey: string,

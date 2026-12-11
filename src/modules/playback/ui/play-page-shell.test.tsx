@@ -2181,7 +2181,7 @@ describe("PlayPageShell client playback cover", () => {
     const sourceListContainer = sourcesPanel?.firstElementChild;
     expect(sourceListContainer?.className).toContain("xl:max-h-none");
 
-    const orderedNames = [...(sourceListContainer?.querySelectorAll("button") ?? [])].map(
+    const orderedNames = [...(sourceListContainer?.querySelectorAll("button[data-playback-source-option]") ?? [])].map(
       (btn) => btn.querySelector(".truncate")?.textContent?.trim(),
     );
     expect(orderedNames).toEqual([
@@ -2190,6 +2190,143 @@ describe("PlayPageShell client playback cover", () => {
       "Source 1080P Slow",
       "Source 720P",
     ]);
+
+    act(() => {
+      root.unmount();
+    });
+  });
+
+  it("re-searches playback sources with refresh=1, re-measures latency and quality, and re-sorts options", async () => {
+    let now = 0;
+    const probeResolvers = new Map<string, () => void>();
+    vi.spyOn(performance, "now").mockImplementation(() => now);
+    const initialSourcesUrl = `/api/play/sources?index=${encodeURIComponent("2026:tv:资源站标题")}&keyword=${encodeURIComponent("资源站标题")}`;
+    const refreshSourcesUrl = `${initialSourcesUrl}&refresh=1`;
+
+    const fetchMock = vi.fn(async (input: RequestInfo | URL) => {
+      const url = typeof input === "string" ? input : input instanceof URL ? input.toString() : input.url;
+
+      if (url === initialSourcesUrl) {
+        return new Response(
+          [
+            'event: start\ndata: {"total":2}',
+            'event: result\ndata: {"id":"s720","key":"alpha","name":"Alpha Source","probe_url":"https://alpha.test/probe","quality":"720P","source_name":"Alpha Source","total_episodes":1}',
+            'event: result\ndata: {"id":"s1080","key":"beta","name":"Beta Source","probe_url":"https://beta.test/probe","quality":"1080P","source_name":"Beta Source","total_episodes":1}',
+            'event: complete\ndata: {"completed":2,"total":2}',
+          ].join("\n\n") + "\n\n",
+          { headers: { "Content-Type": "text/event-stream" } },
+        );
+      }
+
+      if (url === refreshSourcesUrl) {
+        return new Response(
+          [
+            'event: start\ndata: {"total":2}',
+            'event: result\ndata: {"id":"s720","key":"alpha","name":"Alpha Source","probe_url":"https://alpha.test/probe","quality":"4K","source_name":"Alpha Source","total_episodes":2}',
+            'event: result\ndata: {"id":"s1080","key":"beta","name":"Beta Source","probe_url":"https://beta.test/probe","quality":"1080P","source_name":"Beta Source","total_episodes":2}',
+            'event: complete\ndata: {"completed":2,"total":2}',
+          ].join("\n\n") + "\n\n",
+          { headers: { "Content-Type": "text/event-stream" } },
+        );
+      }
+
+      if (url.startsWith("https://alpha.test/probe")) {
+        return new Promise<Response>((resolve) => {
+          probeResolvers.set("alpha", () => resolve(new Response(null, { status: 204 })));
+        });
+      }
+
+      if (url.startsWith("https://beta.test/probe")) {
+        return new Promise<Response>((resolve) => {
+          probeResolvers.set("beta", () => resolve(new Response(null, { status: 204 })));
+        });
+      }
+
+      return new Response(JSON.stringify({ favorites: [] }));
+    });
+    vi.stubGlobal("fetch", fetchMock);
+
+    const host = document.createElement("div");
+    document.body.append(host);
+    const root = createRoot(host);
+
+    await act(async () => {
+      root.render(<PlayPageShell initialData={createInitialData()} />);
+    });
+    await act(async () => {
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+
+    await act(async () => {
+      now = 200;
+      probeResolvers.get("alpha")?.();
+      now = 100;
+      probeResolvers.get("beta")?.();
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+
+    const sourcesTab = [...host.querySelectorAll('button[role="tab"]')]
+      .find((button) => button.textContent?.includes("换源")) as HTMLButtonElement | undefined;
+    if (!sourcesTab) {
+      throw new Error("Playback sources tab was not rendered");
+    }
+
+    await act(async () => {
+      sourcesTab.click();
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+
+    const sourcesPanel = host.querySelector("#playback-tab-panel-sources");
+    const refreshButton = [...(sourcesPanel?.querySelectorAll("button") ?? [])].find((btn) =>
+      btn.textContent?.includes("重新搜索测速"),
+    ) as HTMLButtonElement | undefined;
+    if (!refreshButton) {
+      throw new Error("Refresh sources button was not rendered");
+    }
+
+    probeResolvers.clear();
+    now = 0;
+
+    await act(async () => {
+      refreshButton.click();
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+
+    expect(
+      fetchMock.mock.calls.some(([input]) => {
+        const url = typeof input === "string" ? input : input instanceof URL ? input.toString() : input.url;
+        return url === refreshSourcesUrl;
+      }),
+    ).toBe(true);
+
+    await act(async () => {
+      now = 45;
+      probeResolvers.get("alpha")?.();
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    await act(async () => {
+      now = 310;
+      probeResolvers.get("beta")?.();
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+
+    const optionButtons = [
+      ...(sourcesPanel?.querySelectorAll("button[data-playback-source-option]") ?? []),
+    ];
+    expect(optionButtons.map((btn) => btn.querySelector(".truncate")?.textContent?.trim())).toEqual([
+      "Alpha Source",
+      "Beta Source",
+    ]);
+    expect(optionButtons[0]?.textContent).toContain("4K");
+    expect(optionButtons[0]?.textContent).toContain("延迟 45 ms");
+    expect(optionButtons[1]?.textContent).toContain("1080P");
+    expect(optionButtons[1]?.textContent).toContain("延迟 310 ms");
 
     act(() => {
       root.unmount();

@@ -18,6 +18,7 @@ import {
   createPlaybackCacheStore,
   createPlaybackSourcesCacheKey,
   deletePlaybackCacheEntry,
+  deletePlaybackSourcesCacheEntry,
   readPlaybackCacheEntry,
   readPlaybackSourcesCacheEntry,
   savePlaybackCacheEntry,
@@ -52,6 +53,7 @@ export interface PlaybackSourcesOptions {
   onResult?: (result: PlaybackSourceItem) => void;
   onStart?: (summary: { total: number }) => void;
   qualityProber?: (m3u8Url: string) => Promise<string | undefined>;
+  refresh?: boolean;
   searcher?: typeof searchVideoSource;
   siteConfigStore?: SiteConfigStore;
   timeoutMs?: number;
@@ -153,6 +155,7 @@ export async function getPlaybackSources(
     onResult,
     onStart,
     qualityProber,
+    refresh = false,
     searcher = searchVideoSource,
     siteConfigStore,
     timeoutMs,
@@ -169,7 +172,9 @@ export async function getPlaybackSources(
         fetcher,
         timeoutMs: Math.min(timeoutMs ?? 3000, 3000),
       }));
-  const cachedSources = await readPlaybackSourcesCacheEntry(cacheStore, playbackSourcesCacheKey);
+  const cachedSources = refresh
+    ? null
+    : await readPlaybackSourcesCacheEntry(cacheStore, playbackSourcesCacheKey);
 
   if (cachedSources) {
     onStart?.({ total: cachedSources.length });
@@ -187,7 +192,9 @@ export async function getPlaybackSources(
   const [siteConfig, collection, cachedEntries] = await Promise.all([
     getSiteConfig(siteConfigStore),
     getVideoSources(videoSourceStore),
-    readMediaSearchCacheEntries(index, { store: indexCacheStore }),
+    refresh
+      ? Promise.resolve([])
+      : readMediaSearchCacheEntries(index, { store: indexCacheStore }),
   ]);
   const sources = collection.sources.filter((source) => {
     if (source.status !== "enabled") {
@@ -291,7 +298,7 @@ export async function getPlaybackSources(
     const existingQuality = detail.quality ?? fallbackQuality;
     let resolvedQuality = existingQuality;
 
-    if (!isConcreteResolutionQuality(existingQuality) && detail.episodes[0]) {
+    if ((refresh || !isConcreteResolutionQuality(existingQuality)) && detail.episodes[0]) {
       try {
         const probedQuality = await resolveQuality(detail.episodes[0]);
         if (probedQuality) {
@@ -359,7 +366,11 @@ export async function getPlaybackSources(
 
   const resolvedResults = cachedResults.filter((result): result is PlaybackSourceItem => result !== null);
 
-  await savePlaybackSourcesCacheEntry(cacheStore, playbackSourcesCacheKey, resolvedResults);
+  if (resolvedResults.length > 0) {
+    await savePlaybackSourcesCacheEntry(cacheStore, playbackSourcesCacheKey, resolvedResults);
+  } else if (refresh) {
+    await deletePlaybackSourcesCacheEntry(cacheStore, playbackSourcesCacheKey);
+  }
 
   return {
     completed,

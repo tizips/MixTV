@@ -10,6 +10,7 @@ export const runtime = "nodejs";
 
 const encoder = new TextEncoder();
 const playbackSourcesTimeoutMs = 15_000;
+const playbackSourcesRefreshTimeoutMs = 30_000;
 
 function encodeSseEvent(event: string, data: unknown) {
   return encoder.encode(`event: ${event}\ndata: ${JSON.stringify(data)}\n\n`);
@@ -26,12 +27,12 @@ function toPublicSseData(event: string, data: unknown) {
   return publicData;
 }
 
-function createPlaybackSourcesTimeout() {
+function createPlaybackSourcesTimeout(timeoutMs = playbackSourcesTimeoutMs) {
   let timeout: ReturnType<typeof setTimeout> | undefined;
   const promise = new Promise<never>((_, reject) => {
     timeout = setTimeout(() => {
       reject(new Error("Playback source lookup timed out."));
-    }, playbackSourcesTimeoutMs);
+    }, timeoutMs);
   });
 
   return {
@@ -60,6 +61,8 @@ export async function GET(request: Request) {
   const { searchParams } = new URL(request.url);
   const index = searchParams.get("index") ?? "";
   const keyword = searchParams.get("keyword") ?? "";
+  const refreshParam = searchParams.get("refresh")?.trim().toLowerCase() ?? "";
+  const refresh = refreshParam === "1" || refreshParam === "true";
 
   if (!index.trim()) {
     void recordApiRequest({
@@ -85,7 +88,9 @@ export async function GET(request: Request) {
 
   const stream = new ReadableStream({
     async start(controller) {
-      const timeout = createPlaybackSourcesTimeout();
+      const timeout = createPlaybackSourcesTimeout(
+        refresh ? playbackSourcesRefreshTimeoutMs : playbackSourcesTimeoutMs,
+      );
       let isClosed = false;
       const enqueueEvent = (event: string, data: unknown) => {
         if (!isClosed) {
@@ -100,6 +105,7 @@ export async function GET(request: Request) {
             {
               onResult: (result) => enqueueEvent("result", result),
               onStart: (result) => enqueueEvent("start", result),
+              ...(refresh ? { refresh: true } : {}),
             },
           ),
           timeout.promise,

@@ -559,4 +559,145 @@ describe("playback source service", () => {
       { key: "beta", sort_order: 1 },
     ]);
   });
+
+  it("bypasses all caches and force-probes quality when refresh is true", async () => {
+    const futureExpiresAt = new Date(Date.now() + 3600_000).toISOString();
+    const indexStore = createFakePgDb({
+      media_search_cache: [
+        {
+          search_index: "2026:anime:深空彼岸",
+          resource_key: "alpha",
+          resource_id: "80474",
+          name: "Alpha Source",
+          quality: "720P",
+          total_episodes: 2,
+          expires_at: futureExpiresAt,
+        },
+      ],
+    });
+    const cacheStore = createFakePgDb({
+      playback_sources_cache: [
+        {
+          cache_key: createPlaybackSourcesCacheKey("2026:anime:深空彼岸"),
+          source_key: "alpha",
+          sort_order: 0,
+          payload: {
+            id: "80474",
+            key: "alpha",
+            name: "Alpha Source",
+            order: 0,
+            probe_url: "https://alpha.test/api.php/provide/vod",
+            quality: "720P",
+            source_name: "Alpha Source",
+            total_episodes: 2,
+          },
+          expires_at: futureExpiresAt,
+        },
+      ],
+      playback_detail_cache: [
+        {
+          source_key: "alpha",
+          resource_id: "80474",
+          payload: {
+            total_episodes: 2,
+            id: "80474",
+            idx: "",
+            key: "alpha",
+            cover: "https://image.test/poster.jpg",
+            source: "Alpha Source",
+            title: "深空彼岸",
+            year: "2026",
+            remarks: "更新至2集",
+            tag: "动漫",
+            episodes: ["https://media.test/1.m3u8", "https://media.test/2.m3u8"],
+            description: "detail",
+          },
+          expires_at: futureExpiresAt,
+        },
+      ],
+    });
+    const searcher = vi.fn(async () => [createDetail({ quality: "720P" })]);
+    const detailFetcher = vi.fn(async (_source, id: string) =>
+      createDetail({ id, quality: "720P" }),
+    );
+    const qualityProber = vi.fn(async () => "1080P");
+    const onResult = vi.fn();
+
+    const summary = await getPlaybackSources(
+      { index: "2026:anime:深空彼岸", keyword: "深空彼岸" },
+      {
+        cacheStore,
+        detailFetcher,
+        indexCacheStore: indexStore,
+        onResult,
+        qualityProber,
+        refresh: true,
+        searcher,
+        siteConfigStore: createSiteConfigStore(false),
+        videoSourceStore: createSourceStore(),
+      },
+    );
+
+    expect(searcher).toHaveBeenCalledOnce();
+    expect(detailFetcher).toHaveBeenCalledOnce();
+    expect(qualityProber).toHaveBeenCalledWith("https://media.test/1.m3u8");
+    expect(onResult).toHaveBeenCalledWith(
+      expect.objectContaining({
+        id: "80474",
+        key: "alpha",
+        quality: "1080P",
+      }),
+    );
+    expect(indexStore.state.media_search_cache[0]).toMatchObject({
+      resource_key: "alpha",
+      quality: "1080P",
+    });
+    expect(cacheStore.state.playback_sources_cache[0]).toMatchObject({
+      source_key: "alpha",
+      payload: expect.objectContaining({ quality: "1080P" }),
+    });
+    expect(summary).toEqual({ completed: 1, total: 1 });
+  });
+
+  it("deletes stale playback_sources_cache when refresh finds no matching sources", async () => {
+    const futureExpiresAt = new Date(Date.now() + 3600_000).toISOString();
+    const indexStore = createFakePgDb();
+    const cacheStore = createFakePgDb({
+      playback_sources_cache: [
+        {
+          cache_key: createPlaybackSourcesCacheKey("2026:anime:深空彼岸"),
+          source_key: "alpha",
+          sort_order: 0,
+          payload: {
+            id: "80474",
+            key: "alpha",
+            name: "Alpha Source",
+            order: 0,
+            probe_url: "https://alpha.test/api.php/provide/vod",
+            quality: "720P",
+            source_name: "Alpha Source",
+            total_episodes: 2,
+          },
+          expires_at: futureExpiresAt,
+        },
+      ],
+    });
+    const searcher = vi.fn(async () => []);
+
+    const summary = await getPlaybackSources(
+      { index: "2026:anime:深空彼岸", keyword: "深空彼岸" },
+      {
+        cacheStore,
+        indexCacheStore: indexStore,
+        refresh: true,
+        searcher,
+        siteConfigStore: createSiteConfigStore(false),
+        videoSourceStore: createSourceStore(),
+      },
+    );
+
+    expect(searcher).toHaveBeenCalledOnce();
+    expect(cacheStore.state.playback_sources_cache).toEqual([]);
+    expect(summary).toEqual({ completed: 0, total: 1 });
+  });
 });
