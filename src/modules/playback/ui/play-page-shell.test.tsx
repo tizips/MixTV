@@ -40,6 +40,7 @@ const artplayerState = vi.hoisted(() => ({
 const hlsState = vi.hoisted(() => ({
   instances: [] as Array<Record<string, unknown>>,
   isSupported: false,
+  players: [] as Array<{ emit: (event: string, data?: unknown) => void }>,
 }));
 const toastState = vi.hoisted(() => ({
   error: vi.fn(),
@@ -50,12 +51,14 @@ class FakeArtplayer {
   duration = 2708;
   hls: unknown;
   muted = false;
+  notice = { show: "" };
   playbackRate = 1;
   playing = false;
   poster = "";
   url: string;
   video = {
     readyState: 2,
+    seeking: false,
     videoHeight: 720,
     videoWidth: 1280,
   } as HTMLVideoElement;
@@ -141,7 +144,7 @@ vi.mock("artplayer-plugin-danmuku", () => ({
 
 vi.mock("hls.js", () => ({
   default: class FakeHls {
-    static Events = { ERROR: "error" };
+    static Events = { ERROR: "error", LEVEL_LOADED: "hlsLevelLoaded" };
     static ErrorTypes = {
       MEDIA_ERROR: "mediaError",
       NETWORK_ERROR: "networkError",
@@ -151,8 +154,11 @@ vi.mock("hls.js", () => ({
       return hlsState.isSupported;
     }
 
+    private handlers = new Map<string, Array<(...args: unknown[]) => void>>();
+
     constructor(options: Record<string, unknown>) {
       hlsState.instances.push(options);
+      hlsState.players.push(this);
     }
 
     attachMedia() {}
@@ -161,7 +167,15 @@ vi.mock("hls.js", () => ({
 
     loadSource() {}
 
-    on() {}
+    on(event: string, handler: (...args: unknown[]) => void) {
+      this.handlers.set(event, [...(this.handlers.get(event) ?? []), handler]);
+    }
+
+    emit(event: string, data?: unknown) {
+      for (const handler of this.handlers.get(event) ?? []) {
+        handler(event, data);
+      }
+    }
   },
 }));
 
@@ -187,6 +201,7 @@ afterEach(() => {
   artplayerState.settings = [];
   hlsState.instances = [];
   hlsState.isSupported = false;
+  hlsState.players = [];
   toastState.error.mockReset();
   vi.useRealTimers();
   vi.unstubAllGlobals();
@@ -839,6 +854,166 @@ describe("PlayPageShell client playback cover", () => {
         visible: true,
       }),
     );
+
+    act(() => {
+      root.unmount();
+    });
+  });
+
+  it("auto-skips detected m3u8 ads by default and waits until video metadata is seekable", async () => {
+    hlsState.isSupported = true;
+    const host = document.createElement("div");
+    document.body.append(host);
+    const root = createRoot(host);
+
+    await act(async () => {
+      root.render(<PlayPageShell initialData={createInitialData()} />);
+    });
+    await act(async () => {
+      await Promise.resolve();
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+
+    const art = artplayerState.instances.at(-1);
+    const options = artplayerState.options.at(-1);
+    if (!art || !options?.customType?.m3u8) {
+      throw new Error("Artplayer HLS custom type was not initialized");
+    }
+
+    options.customType.m3u8(
+      { canPlayType: () => "" } as unknown as HTMLVideoElement,
+      "https://media.test/1.m3u8",
+      art,
+    );
+
+    const hls = hlsState.players.at(-1);
+    if (!hls) {
+      throw new Error("FakeHls was not initialized");
+    }
+
+    const fragments = [
+      { cc: 0, start: 0, duration: 15, url: "https://ad.test/ad/0.ts" },
+      { cc: 1, start: 15, duration: 60, url: "https://cdn.test/main/0.ts" },
+      { cc: 2, start: 75, duration: 15, url: "https://ad.test/ad/1.ts" },
+      { cc: 3, start: 90, duration: 60, url: "https://cdn.test/main/1.ts" },
+    ];
+
+    // Pre-roll ad detected before metadata is ready: must not jump or burn skip key yet.
+    art.duration = 0;
+    (art.video as { readyState: number }).readyState = 0;
+    art.currentTime = 2;
+
+    await act(async () => {
+      hls.emit("hlsLevelLoaded", { details: { fragments } });
+      art.emit("video:timeupdate", new Event("timeupdate"));
+    });
+
+    expect(art.currentTime).toBe(2);
+
+    // Once metadata loads, loadedmetadata re-evaluates and skips pre-roll ad (0-15s -> 15.2s).
+    art.duration = 150;
+    (art.video as { readyState: number }).readyState = 2;
+
+    await act(async () => {
+      art.emit("video:loadedmetadata", new Event("loadedmetadata"));
+    });
+
+    expect(art.currentTime).toBeCloseTo(15.2, 2);
+
+    // Mid-roll ad (75-90s -> 90.2s) auto-skips on timeupdate under default settings.
+    art.currentTime = 78;
+    await act(async () => {
+      art.emit("video:timeupdate", new Event("timeupdate"));
+    });
+
+    expect(art.currentTime).toBeCloseTo(90.2, 2);
+    expect(art.notice.show).toContain("已自动跳过");
+
+    act(() => {
+      root.unmount();
+    });
+  });
+
+  it("evaluates source ad skip mode and series intro/outro skip mode independently", async () => {
+    hlsState.isSupported = true;
+    localStorage.setItem(
+      "mixtv.playback.ad-skip-rules.v1",
+      JSON.stringify({
+        "dyttzyapi.com": {
+          enableAutoDetect: true,
+          skipMode: "auto",
+          customRanges: [],
+        },
+      }),
+    );
+    localStorage.setItem(
+      "mixtv.playback.ad-skip-series.v1",
+      JSON.stringify({
+        "dyttzyapi.com:80474": {
+          introOutroSkipMode: "manual",
+          introSeconds: 45,
+          customRanges: [],
+        },
+      }),
+    );
+
+    const host = document.createElement("div");
+    document.body.append(host);
+    const root = createRoot(host);
+
+    await act(async () => {
+      root.render(<PlayPageShell initialData={createInitialData()} />);
+    });
+    await act(async () => {
+      await Promise.resolve();
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+
+    const art = artplayerState.instances.at(-1);
+    const options = artplayerState.options.at(-1);
+    if (!art || !options?.customType?.m3u8) {
+      throw new Error("Artplayer HLS custom type was not initialized");
+    }
+
+    options.customType.m3u8(
+      { canPlayType: () => "" } as unknown as HTMLVideoElement,
+      "https://media.test/1.m3u8",
+      art,
+    );
+
+    const hls = hlsState.players.at(-1);
+    if (!hls) {
+      throw new Error("FakeHls was not initialized");
+    }
+
+    const fragments = [
+      { cc: 0, start: 0, duration: 75, url: "https://cdn.test/main/0.ts" },
+      { cc: 1, start: 75, duration: 15, url: "https://ad.test/ad/1.ts" },
+      { cc: 2, start: 90, duration: 60, url: "https://cdn.test/main/1.ts" },
+    ];
+
+    art.duration = 150;
+    (art.video as { readyState: number }).readyState = 2;
+
+    await act(async () => {
+      hls.emit("hlsLevelLoaded", { details: { fragments } });
+      art.currentTime = 10;
+      art.emit("video:timeupdate", new Event("timeupdate"));
+    });
+
+    // Intro is manual on series+source, so it stays at 10s and exposes manual button.
+    expect(art.currentTime).toBe(10);
+    expect(host.textContent).toContain("跳过片头");
+
+    // Mid-roll ad is auto on source, so entering 75-90s jumps to 90.2s.
+    art.currentTime = 78;
+    await act(async () => {
+      art.emit("video:timeupdate", new Event("timeupdate"));
+    });
+
+    expect(art.currentTime).toBeCloseTo(90.2, 2);
 
     act(() => {
       root.unmount();

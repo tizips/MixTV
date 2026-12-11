@@ -9,6 +9,7 @@ import {
   detectM3u8AdSegments,
   findActiveAdSegment,
   formatAdTime,
+  getEffectiveSkipModeForSegment,
   getSeriesAdSkipConfig,
   getSourceAdSkipRule,
   mergeAdSkipSegments,
@@ -218,6 +219,7 @@ describe("mergeAdSkipSegments, findActiveAdSegment, and time helpers", () => {
 
     expect(withSeriesOverride).toEqual([
       { start: 0, end: 15, source: "custom", scope: "source", label: "片头" },
+      { start: 120, end: 138, source: "detected", label: "自动检测广告" },
       { start: 300, end: 320, source: "custom", scope: "series", label: "本剧广告" },
     ]);
   });
@@ -239,6 +241,8 @@ describe("mergeAdSkipSegments, findActiveAdSegment, and time helpers", () => {
     };
 
     expect(resolveEffectiveAdSkipSettings(sourceRule, undefined)).toEqual({
+      adSkipMode: "manual",
+      introOutroSkipMode: "auto",
       enableAutoDetect: true,
       enableAutoIntroOutro: true,
       skipMode: "manual",
@@ -257,14 +261,26 @@ describe("mergeAdSkipSegments, findActiveAdSegment, and time helpers", () => {
         customRanges: [],
       }),
     ).toEqual({
-      enableAutoDetect: false,
+      adSkipMode: "manual",
+      introOutroSkipMode: "auto",
+      enableAutoDetect: true,
       enableAutoIntroOutro: false,
-      skipMode: "auto",
+      skipMode: "manual",
       introSeconds: 0,
       outroSeconds: 60,
       introSource: "none",
       outroSource: "series",
     });
+
+    const splitEffective = resolveEffectiveAdSkipSettings(
+      { enableAutoDetect: true, enableAutoIntroOutro: true, skipMode: "auto", customRanges: [] },
+      { introOutroSkipMode: "manual", introSeconds: 45, customRanges: [] },
+    );
+    expect(splitEffective.adSkipMode).toBe("auto");
+    expect(splitEffective.introOutroSkipMode).toBe("manual");
+    expect(getEffectiveSkipModeForSegment({ kind: undefined }, splitEffective)).toBe("auto");
+    expect(getEffectiveSkipModeForSegment({ kind: "intro" }, splitEffective)).toBe("manual");
+    expect(getEffectiveSkipModeForSegment({ kind: "outro" }, splitEffective)).toBe("manual");
 
     const autoDetected = { introSeconds: 135, outroSeconds: 95 };
     expect(
@@ -274,6 +290,8 @@ describe("mergeAdSkipSegments, findActiveAdSegment, and time helpers", () => {
         autoDetected,
       ),
     ).toEqual({
+      adSkipMode: "auto",
+      introOutroSkipMode: "auto",
       enableAutoDetect: true,
       enableAutoIntroOutro: true,
       skipMode: "auto",
@@ -290,6 +308,8 @@ describe("mergeAdSkipSegments, findActiveAdSegment, and time helpers", () => {
         autoDetected,
       ),
     ).toEqual({
+      adSkipMode: "auto",
+      introOutroSkipMode: "auto",
       enableAutoDetect: true,
       enableAutoIntroOutro: true,
       skipMode: "auto",
@@ -306,6 +326,8 @@ describe("mergeAdSkipSegments, findActiveAdSegment, and time helpers", () => {
         autoDetected,
       ),
     ).toEqual({
+      adSkipMode: "auto",
+      introOutroSkipMode: "auto",
       enableAutoDetect: true,
       enableAutoIntroOutro: false,
       skipMode: "auto",
@@ -468,6 +490,7 @@ describe("per-source ad skip rule persistence", () => {
 
     vi.stubGlobal("window", { localStorage: localStorageMock });
 
+    expect(defaultSourceAdSkipRule.skipMode).toBe("auto");
     expect(getSourceAdSkipRule("ikunzy.com")).toEqual(defaultSourceAdSkipRule);
 
     saveSourceAdSkipRule("ikunzy.com", {
@@ -523,6 +546,7 @@ describe("per-source ad skip rule persistence", () => {
 
     saveSeriesAdSkipConfig(series1Key, {
       skipMode: "auto",
+      introOutroSkipMode: "manual",
       enableAutoDetect: false,
       introSeconds: 0,
       outroSeconds: 75,
@@ -532,6 +556,7 @@ describe("per-source ad skip rule persistence", () => {
     expect(store.has(seriesAdSkipStorageKey)).toBe(true);
     expect(getSeriesAdSkipConfig(series1Key)).toEqual({
       skipMode: "auto",
+      introOutroSkipMode: "manual",
       enableAutoDetect: false,
       introSeconds: 0,
       outroSeconds: 75,

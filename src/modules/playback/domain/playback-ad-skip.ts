@@ -40,6 +40,7 @@ export interface SourceAdSkipRule {
 
 export interface SeriesAdSkipConfig {
   skipMode?: AdSkipMode;
+  introOutroSkipMode?: AdSkipMode;
   enableAutoDetect?: boolean;
   enableAutoIntroOutro?: boolean;
   introSeconds?: number;
@@ -55,10 +56,12 @@ export interface HlsFragmentLike {
   relurl?: string;
 }
 
+export const defaultIntroOutroSkipMode: AdSkipMode = "auto";
+
 export const defaultSourceAdSkipRule: SourceAdSkipRule = {
   enableAutoDetect: true,
   enableAutoIntroOutro: true,
-  skipMode: "manual",
+  skipMode: "auto",
   customRanges: [],
 };
 
@@ -103,6 +106,8 @@ export function resolveEffectiveAdSkipSettings(
   seriesConfig?: SeriesAdSkipConfig | null,
   detectedIntroOutro?: DetectedIntroOutro | null,
 ): {
+  adSkipMode: AdSkipMode;
+  introOutroSkipMode: AdSkipMode;
   skipMode: AdSkipMode;
   enableAutoDetect: boolean;
   enableAutoIntroOutro: boolean;
@@ -111,6 +116,11 @@ export function resolveEffectiveAdSkipSettings(
   introSource: AdSkipOrigin;
   outroSource: AdSkipOrigin;
 } {
+  const adSkipMode = sourceRule.skipMode;
+  const introOutroSkipMode =
+    seriesConfig?.introOutroSkipMode ??
+    seriesConfig?.skipMode ??
+    defaultIntroOutroSkipMode;
   const enableAutoIntroOutro =
     seriesConfig?.enableAutoIntroOutro ?? sourceRule.enableAutoIntroOutro ?? true;
 
@@ -143,14 +153,25 @@ export function resolveEffectiveAdSkipSettings(
   }
 
   return {
-    skipMode: seriesConfig?.skipMode ?? sourceRule.skipMode,
-    enableAutoDetect: seriesConfig?.enableAutoDetect ?? sourceRule.enableAutoDetect,
+    adSkipMode,
+    introOutroSkipMode,
+    skipMode: adSkipMode,
+    enableAutoDetect: sourceRule.enableAutoDetect,
     enableAutoIntroOutro,
     introSeconds,
     outroSeconds,
     introSource,
     outroSource,
   };
+}
+
+export function getEffectiveSkipModeForSegment(
+  segment: Pick<AdSkipSegment, "kind">,
+  effective: { adSkipMode: AdSkipMode; introOutroSkipMode: AdSkipMode },
+): AdSkipMode {
+  return segment.kind === "intro" || segment.kind === "outro"
+    ? effective.introOutroSkipMode
+    : effective.adSkipMode;
 }
 
 function normalizeUrlWithoutQuery(url: string): string {
@@ -786,6 +807,12 @@ function normalizeSeriesAdSkipConfig(raw: unknown): SeriesAdSkipConfig {
     record.skipMode === "auto" || record.skipMode === "manual" || record.skipMode === "off"
       ? record.skipMode
       : undefined;
+  const introOutroSkipMode: AdSkipMode | undefined =
+    record.introOutroSkipMode === "auto" ||
+    record.introOutroSkipMode === "manual" ||
+    record.introOutroSkipMode === "off"
+      ? record.introOutroSkipMode
+      : undefined;
   const enableAutoDetect: boolean | undefined =
     typeof record.enableAutoDetect === "boolean" ? record.enableAutoDetect : undefined;
   const enableAutoIntroOutro: boolean | undefined =
@@ -802,6 +829,7 @@ function normalizeSeriesAdSkipConfig(raw: unknown): SeriesAdSkipConfig {
 
   return {
     ...(skipMode === undefined ? {} : { skipMode }),
+    ...(introOutroSkipMode === undefined ? {} : { introOutroSkipMode }),
     ...(enableAutoDetect === undefined ? {} : { enableAutoDetect }),
     ...(enableAutoIntroOutro === undefined ? {} : { enableAutoIntroOutro }),
     ...(introSeconds === undefined ? {} : { introSeconds }),
@@ -924,6 +952,9 @@ export function getSeriesAdSkipConfig(seriesKey: string): SeriesAdSkipConfig {
   return stored
     ? {
         ...(stored.skipMode === undefined ? {} : { skipMode: stored.skipMode }),
+        ...(stored.introOutroSkipMode === undefined
+          ? {}
+          : { introOutroSkipMode: stored.introOutroSkipMode }),
         ...(stored.enableAutoDetect === undefined
           ? {}
           : { enableAutoDetect: stored.enableAutoDetect }),
@@ -951,6 +982,7 @@ export function saveSeriesAdSkipConfig(
   const normalizedConfig = normalizeSeriesAdSkipConfig(config);
   const isEmpty =
     normalizedConfig.skipMode === undefined &&
+    normalizedConfig.introOutroSkipMode === undefined &&
     normalizedConfig.enableAutoDetect === undefined &&
     normalizedConfig.enableAutoIntroOutro === undefined &&
     normalizedConfig.introSeconds === undefined &&
