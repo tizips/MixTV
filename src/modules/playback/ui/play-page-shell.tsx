@@ -1109,7 +1109,8 @@ export function PlayPageShell({
   const currentPlaybackSecondsRef = useRef(initialResumeTimeSeconds);
   const currentPlaybackDurationRef = useRef(playbackDurationSeconds);
   const currentPlaybackUrlRef = useRef("");
-  const initialResumeTimeSecondsRef = useRef(initialResumeTimeSeconds);
+  const pendingResumeTimeRef = useRef(initialResumeTimeSeconds);
+  const isSwitchingUrlRef = useRef(false);
   const danmakuSegmentsRef = useRef<PlaybackDanmakuSegment[]>([]);
   const loadedDanmakuSegmentIndexesRef = useRef<Set<number>>(new Set());
   const inFlightDanmakuSegmentIndexesRef = useRef<Set<number>>(new Set());
@@ -1203,9 +1204,6 @@ export function PlayPageShell({
   useEffect(() => {
     currentPlaybackUrlRef.current = currentPlaybackUrl;
   }, [currentPlaybackUrl]);
-  useEffect(() => {
-    initialResumeTimeSecondsRef.current = initialResumeTimeSeconds;
-  }, [initialResumeTimeSeconds]);
   useEffect(() => {
     progressTargetRef.current = progressTarget;
   }, [progressTarget]);
@@ -1837,11 +1835,12 @@ export function PlayPageShell({
         return;
       }
 
+      const art = artPlayerRef.current;
       const currentTime = Math.floor(
-        Math.max(0, currentPlaybackSecondsRef.current),
+        Math.max(0, art?.currentTime || currentPlaybackSecondsRef.current),
       );
       const totalTime = Math.floor(
-        Math.max(0, currentPlaybackDurationRef.current),
+        Math.max(0, art?.duration || currentPlaybackDurationRef.current),
       );
 
       setIsSourceSwitching(true);
@@ -1906,8 +1905,13 @@ export function PlayPageShell({
         setSelectedGroupKey(
           getEpisodeGroupKeyForEpisode(data.episodes, nextPlayEpisodes),
         );
-        currentPlaybackSecondsRef.current = data.progress.play_time;
-        currentPlaybackDurationRef.current = totalTime;
+        const resumeTime = normalizeResumeTime(
+          data.progress.play_time || currentTime,
+        );
+        pendingResumeTimeRef.current = resumeTime;
+        currentPlaybackSecondsRef.current = resumeTime;
+        currentPlaybackDurationRef.current =
+          data.progress.total_time || totalTime;
         hasAppliedResumeTimeRef.current = false;
         hasPlaybackStartedRef.current = false;
 
@@ -1970,6 +1974,7 @@ export function PlayPageShell({
           "",
       );
       currentPlaybackSecondsRef.current = 0;
+      pendingResumeTimeRef.current = 0;
       setPlaybackError(null);
       setIsPlaying(false);
 
@@ -2069,7 +2074,9 @@ export function PlayPageShell({
     const art = artPlayerRef.current;
 
     if (art) {
-      currentPlaybackSecondsRef.current = Math.max(0, art.currentTime || 0);
+      const currentSeconds = Math.max(0, art.currentTime || 0);
+      currentPlaybackSecondsRef.current = currentSeconds;
+      pendingResumeTimeRef.current = currentSeconds;
       currentPlaybackDurationRef.current = Math.max(0, art.duration || 0);
       shouldResumePlaybackRef.current = isPlayingRef.current;
     }
@@ -2284,10 +2291,9 @@ export function PlayPageShell({
             currentPlaybackDurationRef.current = art.duration;
             updateDetectedIntroOutroRef.current(art.duration);
           }
-          const resumeTimeSeconds =
-            currentPlaybackSecondsRef.current ||
-            initialResumeTimeSecondsRef.current;
+          const resumeTimeSeconds = pendingResumeTimeRef.current;
           if (
+            !isSwitchingUrlRef.current &&
             !hasAppliedResumeTimeRef.current &&
             resumeTimeSeconds > 0
           ) {
@@ -2297,6 +2303,7 @@ export function PlayPageShell({
                 : resumeTimeSeconds;
 
             hasAppliedResumeTimeRef.current = true;
+            pendingResumeTimeRef.current = 0;
             art.currentTime = nextTime;
             currentPlaybackSecondsRef.current = nextTime;
             preloadUpcomingDanmakuSegmentsRef.current();
@@ -2310,7 +2317,9 @@ export function PlayPageShell({
           }
         });
         art.on("video:timeupdate", () => {
-          currentPlaybackSecondsRef.current = art.currentTime;
+          if (!isSwitchingUrlRef.current) {
+            currentPlaybackSecondsRef.current = art.currentTime;
+          }
           preloadUpcomingDanmakuSegmentsRef.current();
           evaluatePlaybackAdSkipRef.current(art);
         });
@@ -2514,6 +2523,7 @@ export function PlayPageShell({
       shouldResumePlaybackRef.current || isPlayingRef.current;
     shouldResumePlaybackRef.current = false;
     hasAppliedResumeTimeRef.current = false;
+    isSwitchingUrlRef.current = true;
     if (art) {
       art.poster = playbackCoverDefaultUrl;
       setPlaybackPosterVisible(art, true);
@@ -2523,11 +2533,26 @@ export function PlayPageShell({
     void art
       .switchUrl(currentSource.url)
       .then(() => {
+        isSwitchingUrlRef.current = false;
+        if (pendingResumeTimeRef.current > 0) {
+          const nextTime =
+            Number.isFinite(art.duration) && art.duration > 0
+              ? clamp(pendingResumeTimeRef.current, 0, art.duration)
+              : pendingResumeTimeRef.current;
+
+          art.currentTime = nextTime;
+          currentPlaybackSecondsRef.current = nextTime;
+          pendingResumeTimeRef.current = 0;
+          hasAppliedResumeTimeRef.current = true;
+          preloadUpcomingDanmakuSegmentsRef.current();
+          evaluatePlaybackAdSkipRef.current(art);
+        }
         if (shouldResumePlayback) {
           void art.play();
         }
       })
       .catch(() => {
+        isSwitchingUrlRef.current = false;
         setPlaybackError("切换线路失败，请稍后重试。");
       });
   }, [currentSource, playbackCoverDefaultUrl, setPlaybackPosterVisible]);

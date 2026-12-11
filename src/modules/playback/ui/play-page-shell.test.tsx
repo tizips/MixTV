@@ -112,6 +112,7 @@ class FakeArtplayer {
 
   async switchUrl(url: string) {
     this.url = url;
+    this.currentTime = 0;
   }
 }
 
@@ -1983,4 +1984,110 @@ describe("PlayPageShell client playback cover", () => {
       root.unmount();
     });
   });
+
+  it("preserves live playback time across source switch even when switchUrl resets currentTime to 0", async () => {
+    const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = typeof input === "string" ? input : input instanceof URL ? input.toString() : input.url;
+
+      if (url === `/api/play/sources?index=${encodeURIComponent("2026:tv:资源站标题")}&keyword=${encodeURIComponent("资源站标题")}`) {
+        return new Response(
+          'event: start\ndata: {"total":1}\n\nevent: result\ndata: {"id":"80474","key":"alpha","name":"Alpha Source","quality":"1080P","source_name":"Alpha Source","total_episodes":2}\n\nevent: complete\ndata: {"completed":1,"total":1}\n\n',
+          { headers: { "Content-Type": "text/event-stream" } },
+        );
+      }
+
+      if (url === "/api/play/source-switch" && init?.method === "POST") {
+        const body = JSON.parse(String(init.body)) as { play_time: number };
+        return new Response(
+          JSON.stringify({
+            episodes: [{ duration: "未知", number: 1, title: "第1集" }],
+            progress: {
+              id: "80474",
+              play_episodes: 1,
+              play_time: body.play_time,
+              source: "alpha",
+              total_time: 2708,
+            },
+            source_name: "Alpha Source",
+            sources: [
+              {
+                id: "episode-1",
+                latency: "在线播放",
+                name: "第1集",
+                quality: "HLS",
+                status: "流畅",
+                url: "https://alpha.media.test/1.m3u8",
+              },
+            ],
+          }),
+          { headers: { "Content-Type": "application/json" } },
+        );
+      }
+
+      return new Response(JSON.stringify({ favorites: [] }));
+    });
+    vi.stubGlobal("fetch", fetchMock);
+
+    const host = document.createElement("div");
+    document.body.append(host);
+    const root = createRoot(host);
+
+    await act(async () => {
+      root.render(<PlayPageShell initialData={createInitialData()} />);
+    });
+    await act(async () => {
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+
+    const art = artplayerState.instances.at(-1);
+    if (!art) {
+      throw new Error("Artplayer was not initialized");
+    }
+
+    // Advance live art.currentTime without firing video:timeupdate yet.
+    art.currentTime = 412.6;
+
+    const sourcesTab = [...host.querySelectorAll('button[role="tab"]')]
+      .find((button) => button.textContent?.includes("换源")) as HTMLButtonElement | undefined;
+    if (!sourcesTab) {
+      throw new Error("Playback sources tab was not rendered");
+    }
+
+    await act(async () => {
+      sourcesTab.click();
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+
+    const sourceButton = [...host.querySelectorAll("button")]
+      .find((button) => button.textContent?.includes("Alpha Source")) as HTMLButtonElement | undefined;
+    if (!sourceButton) {
+      throw new Error("Playback source button was not rendered");
+    }
+
+    await act(async () => {
+      sourceButton.click();
+      await Promise.resolve();
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+
+    const switchCall = fetchMock.mock.calls.find(([input, init]) => {
+      const url = typeof input === "string" ? input : input instanceof URL ? input.toString() : input.url;
+      return url === "/api/play/source-switch" && init?.method === "POST";
+    });
+    expect(switchCall).toBeDefined();
+    const sentBody = JSON.parse(String(switchCall?.[1]?.body)) as { play_time: number };
+    expect(sentBody.play_time).toBe(412);
+
+    // Even after FakeArtplayer.switchUrl reset currentTime to 0, PlayPageShell restores 412s.
+    expect(art.url).toBe("https://alpha.media.test/1.m3u8");
+    expect(art.currentTime).toBe(412);
+
+    act(() => {
+      root.unmount();
+    });
+  });
+
 });
