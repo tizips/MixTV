@@ -9,9 +9,16 @@ import { createPlaceholderImageUrl } from "@/shared/media/placeholder-image";
 import { PlayPageShell } from "./play-page-shell";
 import type { PlayPageData } from "../domain/playback-page-data";
 
-type ArtplayerEventName = `video:${string}` | "artplayerPluginDanmuku:config" | "destroy" | "error" | "fullscreenWeb";
+type ArtplayerEventName =
+  | `video:${string}`
+  | "artplayerPluginDanmuku:config"
+  | "destroy"
+  | "error"
+  | "fullscreen"
+  | "fullscreenWeb";
 type ArtplayerHandler = (...args: unknown[]) => void;
 type ArtplayerInitOptions = {
+  container?: HTMLElement;
   customType?: {
     m3u8?: (video: HTMLVideoElement, url: string, art: FakeArtplayer) => void;
   };
@@ -31,7 +38,14 @@ type ArtplayerInitOptions = {
 
 const artplayerState = vi.hoisted(() => ({
   instances: [] as FakeArtplayer[],
-  controls: [] as Array<{ html?: string; name?: string; position?: string; tooltip?: string; index?: number }>,
+  controls: [] as Array<{
+    click?: () => void;
+    html?: string;
+    name?: string;
+    position?: string;
+    tooltip?: string;
+    index?: number;
+  }>,
   danmakuLoads: [] as unknown[][],
   danmakuOptions: [] as Array<Record<string, unknown>>,
   onConstruct: null as ((art: FakeArtplayer) => void) | null,
@@ -67,7 +81,14 @@ class FakeArtplayer {
   plugins: Record<string, unknown> = {};
   template: { $player: HTMLElement };
   controls = {
-    add: (option: { html?: string; name?: string; position?: string; tooltip?: string; index?: number }) => {
+    add: (option: {
+      click?: () => void;
+      html?: string;
+      name?: string;
+      position?: string;
+      tooltip?: string;
+      index?: number;
+    }) => {
       artplayerState.controls.push(option);
       return document.createElement("div");
     },
@@ -83,7 +104,12 @@ class FakeArtplayer {
   constructor(options: ArtplayerInitOptions) {
     this.url = options.url;
     this.poster = options.poster ?? "";
-    this.template = { $player: document.createElement("div") };
+    const playerElement = document.createElement("div");
+    playerElement.className = "art-video-player";
+    if (options.container instanceof HTMLElement) {
+      options.container.append(playerElement);
+    }
+    this.template = { $player: playerElement };
     this.plugins = Object.fromEntries((options.plugins ?? []).map((plugin) => [plugin.name, plugin]));
     artplayerState.onConstruct?.(this);
     artplayerState.options.push(options);
@@ -112,6 +138,7 @@ class FakeArtplayer {
 
   async switchUrl(url: string) {
     this.url = url;
+    this.emit("video:loadedmetadata", new Event("loadedmetadata"));
     this.currentTime = 0;
   }
 }
@@ -2327,6 +2354,299 @@ describe("PlayPageShell client playback cover", () => {
     expect(optionButtons[0]?.textContent).toContain("延迟 45 ms");
     expect(optionButtons[1]?.textContent).toContain("1080P");
     expect(optionButtons[1]?.textContent).toContain("延迟 310 ms");
+
+    act(() => {
+      root.unmount();
+    });
+  });
+
+  it("auto-skips configured intro across episode switch even when switchUrl fires loadedmetadata before resetting currentTime", async () => {
+    localStorage.setItem(
+      "mixtv.playback.ad-skip-series.v1",
+      JSON.stringify({
+        "dyttzyapi.com:80474": {
+          introOutroSkipMode: "auto",
+          introSeconds: 45,
+          customRanges: [],
+        },
+      }),
+    );
+
+    const initialData = createInitialData();
+    initialData.episodes = [
+      { duration: "未知", number: 1, title: "第1集" },
+      { duration: "未知", number: 2, title: "第2集" },
+    ];
+    initialData.sources = [
+      {
+        id: "episode-1",
+        latency: "在线播放",
+        name: "第1集",
+        quality: "HLS",
+        status: "流畅",
+        url: "https://media.test/1.m3u8",
+      },
+      {
+        id: "episode-2",
+        latency: "在线播放",
+        name: "第2集",
+        quality: "HLS",
+        status: "流畅",
+        url: "https://media.test/2.m3u8",
+      },
+    ];
+
+    const host = document.createElement("div");
+    document.body.append(host);
+    const root = createRoot(host);
+
+    await act(async () => {
+      root.render(<PlayPageShell initialData={initialData} />);
+    });
+    await act(async () => {
+      await Promise.resolve();
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+
+    const art = artplayerState.instances.at(-1);
+    if (!art) {
+      throw new Error("Artplayer was not initialized");
+    }
+
+    art.duration = 2708;
+    (art.video as { readyState: number }).readyState = 2;
+
+    // Simulate real Artplayer.switchUrl: loadedmetadata fires before Artplayer's
+    // own `once("video:loadedmetadata")` resets currentTime = 0 and clears notice.
+    vi.spyOn(art, "switchUrl").mockImplementation(async (nextUrl: string) => {
+      art.url = nextUrl;
+      art.emit("video:loadedmetadata", new Event("loadedmetadata"));
+      art.currentTime = 0;
+      art.notice.show = "";
+    });
+
+    const episodeTwoButton = [...host.querySelectorAll("button")].find(
+      (btn) => btn.textContent?.trim() === "2",
+    ) as HTMLButtonElement | undefined;
+    if (!episodeTwoButton) {
+      throw new Error("Episode 2 button was not rendered");
+    }
+
+    await act(async () => {
+      episodeTwoButton.click();
+      await Promise.resolve();
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+
+    expect(art.url).toBe("https://media.test/2.m3u8");
+    expect(art.currentTime).toBeCloseTo(45.2, 2);
+    expect(art.notice.show).toContain("已自动跳过片头");
+
+    act(() => {
+      root.unmount();
+    });
+  });
+
+  it("portals the manual skip button inside Artplayer template.$player so it remains visible in fullscreen", async () => {
+    localStorage.setItem(
+      "mixtv.playback.ad-skip-series.v1",
+      JSON.stringify({
+        "dyttzyapi.com:80474": {
+          introOutroSkipMode: "manual",
+          introSeconds: 45,
+          customRanges: [],
+        },
+      }),
+    );
+
+    const host = document.createElement("div");
+    document.body.append(host);
+    const root = createRoot(host);
+
+    await act(async () => {
+      root.render(<PlayPageShell initialData={createInitialData()} />);
+    });
+    await act(async () => {
+      await Promise.resolve();
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+
+    const art = artplayerState.instances.at(-1);
+    if (!art) {
+      throw new Error("Artplayer was not initialized");
+    }
+
+    art.duration = 2708;
+    (art.video as { readyState: number }).readyState = 2;
+    art.currentTime = 10;
+
+    const originalFullscreenDesc = Object.getOwnPropertyDescriptor(document, "fullscreenElement");
+    try {
+      Object.defineProperty(document, "fullscreenElement", {
+        configurable: true,
+        get: () => art.template.$player,
+      });
+
+      await act(async () => {
+        document.dispatchEvent(new Event("fullscreenchange"));
+        art.emit("fullscreen", true);
+        art.emit("video:timeupdate", new Event("timeupdate"));
+      });
+
+      const skipButton = [...art.template.$player.querySelectorAll("button")].find((btn) =>
+        btn.textContent?.includes("跳过片头"),
+      ) as HTMLButtonElement | undefined;
+      expect(skipButton).toBeDefined();
+      expect(skipButton?.style.zIndex).toBe("85");
+      expect(skipButton?.style.transform).toBe("translate3d(0, 0, 0)");
+
+      await act(async () => {
+        skipButton?.click();
+      });
+
+      expect(art.currentTime).toBeCloseTo(45.2, 2);
+    } finally {
+      if (originalFullscreenDesc) {
+        Object.defineProperty(document, "fullscreenElement", originalFullscreenDesc);
+      } else {
+        delete (document as { fullscreenElement?: unknown }).fullscreenElement;
+      }
+    }
+
+    act(() => {
+      root.unmount();
+    });
+  });
+
+  it("auto-skips intro when clicking mixtv-next-episode while playing even under HLS blob URLs and premature switchUrl resolution", async () => {
+    hlsState.isSupported = true;
+    localStorage.setItem(
+      "mixtv.playback.ad-skip-series.v1",
+      JSON.stringify({
+        "dyttzyapi.com:80474": {
+          introOutroSkipMode: "auto",
+          introSeconds: 45,
+          customRanges: [],
+        },
+      }),
+    );
+
+    const initialData = createInitialData();
+    initialData.episodes = [
+      { duration: "未知", number: 1, title: "第1集" },
+      { duration: "未知", number: 2, title: "第2集" },
+    ];
+    initialData.sources = [
+      {
+        id: "episode-1",
+        latency: "在线播放",
+        name: "第1集",
+        quality: "HLS",
+        status: "流畅",
+        url: "https://media.test/1.m3u8",
+      },
+      {
+        id: "episode-2",
+        latency: "在线播放",
+        name: "第2集",
+        quality: "HLS",
+        status: "流畅",
+        url: "https://media.test/2.m3u8",
+      },
+    ];
+
+    const host = document.createElement("div");
+    document.body.append(host);
+    const root = createRoot(host);
+
+    await act(async () => {
+      root.render(<PlayPageShell initialData={initialData} />);
+    });
+    await act(async () => {
+      await Promise.resolve();
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+
+    const art = artplayerState.instances.at(-1);
+    const options = artplayerState.options.at(-1);
+    if (!art || !options?.customType?.m3u8) {
+      throw new Error("Artplayer HLS custom type was not initialized");
+    }
+
+    // Simulate HLS.js setting blob URL on $video.src and currently playing Episode 1 at 120s.
+    art.url = "blob:https://mixtv.test/ep1";
+    art.duration = 2708;
+    (art.video as { readyState: number }).readyState = 2;
+    art.currentTime = 120;
+    await act(async () => {
+      art.emit("video:play", new Event("play"));
+    });
+
+    let capturedCurrentTimeSetterCount = 0;
+    let currentTimeBacking = 120;
+    Object.defineProperty(art, "currentTime", {
+      configurable: true,
+      get: () => currentTimeBacking,
+      set: (value: number) => {
+        capturedCurrentTimeSetterCount += 1;
+        currentTimeBacking = value;
+      },
+    });
+
+    // Simulate stale video:canplay resolving switchUrl prematurely BEFORE Episode 2's
+    // customType.m3u8 + video:loadedmetadata runs.
+    vi.spyOn(art, "switchUrl").mockImplementation(async () => {
+      // Prematurely resolves on old media before loadedmetadata fires for Episode 2.
+    });
+
+    const nextEpisodeControl = artplayerState.controls.find(
+      (control) => control.name === "mixtv-next-episode",
+    );
+    if (!nextEpisodeControl?.click) {
+      throw new Error("mixtv-next-episode control was not registered");
+    }
+
+    await act(async () => {
+      nextEpisodeControl.click?.();
+      await Promise.resolve();
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+
+    // resetPlaybackForEpisode must NOT have called `art.currentTime = 0` on the old episode.
+    expect(capturedCurrentTimeSetterCount).toBe(0);
+
+    // Now Episode 2's customType.m3u8 loads, Artplayer's deferred l.metadata resets to 0,
+    // and canplay fires.
+    options.customType.m3u8(
+      { canPlayType: () => "" } as unknown as HTMLVideoElement,
+      "https://media.test/2.m3u8",
+      art,
+    );
+    art.url = "blob:https://mixtv.test/ep2";
+    currentTimeBacking = 0;
+
+    const playSpy = vi.spyOn(art, "play");
+
+    await act(async () => {
+      art.emit("video:loadedmetadata", new Event("loadedmetadata"));
+      // Simulate Artplayer's pending l.metadata running right after our loadedmetadata listener.
+      currentTimeBacking = 0;
+      await Promise.resolve();
+    });
+
+    expect(currentTimeBacking).toBeCloseTo(45.2, 2);
+    expect(art.notice.show).toContain("已自动跳过片头");
+
+    await act(async () => {
+      art.emit("video:canplay", new Event("canplay"));
+    });
+
+    expect(playSpy).toHaveBeenCalled();
 
     act(() => {
       root.unmount();
