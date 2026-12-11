@@ -170,6 +170,13 @@ vi.mock("artplayer-plugin-danmuku", () => ({
       speed: 7.5,
       name: "artplayerPluginDanmuku",
       antiOverlap: true,
+      isStop: false,
+      start: vi.fn(() => {
+        plugin.isStop = false;
+      }),
+      stop: vi.fn(() => {
+        plugin.isStop = true;
+      }),
       synchronousPlayback: true,
       visible: true,
     };
@@ -2647,6 +2654,761 @@ describe("PlayPageShell client playback cover", () => {
     });
 
     expect(playSpy).toHaveBeenCalled();
+
+    act(() => {
+      root.unmount();
+    });
+  });
+
+  it("retries and completes intro auto-skip when clicking mixtv-next-episode in fullscreen leaves seeking pending and resets currentTime to 0", async () => {
+    hlsState.isSupported = true;
+    localStorage.setItem(
+      "mixtv.playback.ad-skip-series.v1",
+      JSON.stringify({
+        "dyttzyapi.com:80474": {
+          introOutroSkipMode: "auto",
+          introSeconds: 45,
+          customRanges: [],
+        },
+      }),
+    );
+
+    const initialData = createInitialData();
+    initialData.episodes = [
+      { duration: "未知", number: 1, title: "第1集" },
+      { duration: "未知", number: 2, title: "第2集" },
+    ];
+    initialData.sources = [
+      {
+        id: "episode-1",
+        latency: "在线播放",
+        name: "第1集",
+        quality: "HLS",
+        status: "流畅",
+        url: "https://media.test/1.m3u8",
+      },
+      {
+        id: "episode-2",
+        latency: "在线播放",
+        name: "第2集",
+        quality: "HLS",
+        status: "流畅",
+        url: "https://media.test/2.m3u8",
+      },
+    ];
+
+    const host = document.createElement("div");
+    document.body.append(host);
+    const root = createRoot(host);
+
+    await act(async () => {
+      root.render(<PlayPageShell initialData={initialData} />);
+    });
+    await act(async () => {
+      await Promise.resolve();
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+
+    const art = artplayerState.instances.at(-1);
+    const options = artplayerState.options.at(-1);
+    if (!art || !options?.customType?.m3u8) {
+      throw new Error("Artplayer HLS custom type was not initialized");
+    }
+
+    art.url = "blob:https://mixtv.test/ep1";
+    art.duration = 2708;
+    (art.video as { readyState: number }).readyState = 2;
+    art.currentTime = 120;
+
+    const originalFullscreenDesc = Object.getOwnPropertyDescriptor(document, "fullscreenElement");
+    try {
+      Object.defineProperty(document, "fullscreenElement", {
+        configurable: true,
+        get: () => art.template.$player,
+      });
+
+      await act(async () => {
+        document.dispatchEvent(new Event("fullscreenchange"));
+        art.emit("fullscreen", true);
+        art.emit("video:play", new Event("play"));
+      });
+
+      let currentTimeBacking = 120;
+      Object.defineProperty(art, "currentTime", {
+        configurable: true,
+        get: () => currentTimeBacking,
+        set: (value: number) => {
+          currentTimeBacking = value;
+        },
+      });
+
+      vi.spyOn(art, "switchUrl").mockImplementation(async (nextUrl: string) => {
+        art.url = nextUrl;
+      });
+
+      const nextEpisodeControl = artplayerState.controls.find(
+        (control) => control.name === "mixtv-next-episode",
+      );
+      if (!nextEpisodeControl?.click) {
+        throw new Error("mixtv-next-episode control was not registered");
+      }
+
+      await act(async () => {
+        nextEpisodeControl.click?.();
+        await Promise.resolve();
+        await Promise.resolve();
+        await Promise.resolve();
+      });
+
+      options.customType.m3u8(
+        { canPlayType: () => "" } as unknown as HTMLVideoElement,
+        "https://media.test/2.m3u8",
+        art,
+      );
+      art.url = "blob:https://mixtv.test/ep2";
+      currentTimeBacking = 0;
+
+      // Simulate first seek attempt leaving video.seeking = true and HLS/Artplayer resetting currentTime to 0.
+      (art.video as { seeking: boolean }).seeking = true;
+      await act(async () => {
+        art.emit("video:loadedmetadata", new Event("loadedmetadata"));
+        await Promise.resolve();
+      });
+
+      // Reset currentTime back to 0 and finish seeking as if the first seek was lost during buffer init.
+      currentTimeBacking = 0;
+      (art.video as { seeking: boolean }).seeking = false;
+
+      await act(async () => {
+        art.emit("video:seeked", new Event("seeked"));
+        art.emit("video:playing", new Event("playing"));
+      });
+
+      expect(currentTimeBacking).toBeCloseTo(45.2, 2);
+      expect(art.notice.show).toContain("已自动跳过片头");
+    } finally {
+      if (originalFullscreenDesc) {
+        Object.defineProperty(document, "fullscreenElement", originalFullscreenDesc);
+      } else {
+        delete (document as { fullscreenElement?: unknown }).fullscreenElement;
+      }
+    }
+
+    act(() => {
+      root.unmount();
+    });
+  });
+
+  it("waits to auto-skip intro until video.seekable covers the configured intro end", async () => {
+    localStorage.setItem(
+      "mixtv.playback.ad-skip-series.v1",
+      JSON.stringify({
+        "dyttzyapi.com:80474": {
+          introOutroSkipMode: "auto",
+          introSeconds: 45,
+          customRanges: [],
+        },
+      }),
+    );
+
+    const host = document.createElement("div");
+    document.body.append(host);
+    const root = createRoot(host);
+
+    await act(async () => {
+      root.render(<PlayPageShell initialData={createInitialData()} />);
+    });
+    await act(async () => {
+      await Promise.resolve();
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+
+    const art = artplayerState.instances.at(-1);
+    if (!art) {
+      throw new Error("Artplayer was not initialized");
+    }
+
+    art.duration = 2708;
+    (art.video as { readyState: number }).readyState = 2;
+    art.currentTime = 2;
+
+    let seekableEnd = 10;
+    Object.defineProperty(art.video, "seekable", {
+      configurable: true,
+      get: () => ({
+        length: 1,
+        start: () => 0,
+        end: () => seekableEnd,
+      }),
+    });
+
+    await act(async () => {
+      art.emit("video:loadedmetadata", new Event("loadedmetadata"));
+      art.emit("video:timeupdate", new Event("timeupdate"));
+    });
+
+    // Seekable only reaches 10s (< 45s intro), so auto-skip should wait instead of failing.
+    expect(art.currentTime).toBe(2);
+
+    seekableEnd = 120;
+    await act(async () => {
+      art.emit("video:canplay", new Event("canplay"));
+    });
+
+    expect(art.currentTime).toBeCloseTo(45.2, 2);
+    expect(art.notice.show).toContain("已自动跳过片头");
+
+    act(() => {
+      root.unmount();
+    });
+  });
+
+  it("keeps the manual skip button inside template.$player [data-mixtv-skip-overlay='true'] across fullscreenElement variants", async () => {
+    localStorage.setItem(
+      "mixtv.playback.ad-skip-series.v1",
+      JSON.stringify({
+        "dyttzyapi.com:80474": {
+          introOutroSkipMode: "manual",
+          introSeconds: 45,
+          customRanges: [],
+        },
+      }),
+    );
+
+    const host = document.createElement("div");
+    document.body.append(host);
+    const root = createRoot(host);
+
+    await act(async () => {
+      root.render(<PlayPageShell initialData={createInitialData()} />);
+    });
+    await act(async () => {
+      await Promise.resolve();
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+
+    const art = artplayerState.instances.at(-1);
+    if (!art) {
+      throw new Error("Artplayer was not initialized");
+    }
+
+    art.duration = 2708;
+    (art.video as { readyState: number }).readyState = 2;
+    art.currentTime = 10;
+
+    const originalFullscreenDesc = Object.getOwnPropertyDescriptor(document, "fullscreenElement");
+    const originalWebkitCurrentDesc = Object.getOwnPropertyDescriptor(
+      document,
+      "webkitCurrentFullScreenElement",
+    );
+
+    try {
+      let currentFsEl: Element | null = art.template.$player;
+      let currentWebkitFsEl: Element | null = null;
+      Object.defineProperty(document, "fullscreenElement", {
+        configurable: true,
+        get: () => currentFsEl,
+      });
+      Object.defineProperty(document, "webkitCurrentFullScreenElement", {
+        configurable: true,
+        get: () => currentWebkitFsEl,
+      });
+
+      const assertOverlayButton = () => {
+        const overlay = art.template.$player.querySelector(
+          "[data-mixtv-skip-overlay='true']",
+        ) as HTMLElement | null;
+        expect(overlay).not.toBeNull();
+        expect(overlay?.style.zIndex).toBe("110");
+        const skipButton = [...(overlay?.querySelectorAll("button") ?? [])].find((btn) =>
+          btn.textContent?.includes("跳过片头"),
+        ) as HTMLButtonElement | undefined;
+        expect(skipButton).toBeDefined();
+        expect(skipButton?.className).not.toContain("backdrop-blur");
+        expect(skipButton?.style.isolation).toBe("isolate");
+        return skipButton;
+      };
+
+      // Case 1: fullscreenElement === art.template.$player
+      await act(async () => {
+        document.dispatchEvent(new Event("fullscreenchange"));
+        art.emit("fullscreen", true);
+        art.emit("video:timeupdate", new Event("timeupdate"));
+      });
+      assertOverlayButton();
+
+      // Case 2: fullscreenElement === document.documentElement (ancestor of player)
+      currentFsEl = document.documentElement;
+      await act(async () => {
+        document.dispatchEvent(new Event("fullscreenchange"));
+      });
+      assertOverlayButton();
+
+      // Case 3: webkitCurrentFullScreenElement === art.template.$player
+      currentFsEl = null;
+      currentWebkitFsEl = art.template.$player;
+      await act(async () => {
+        document.dispatchEvent(new Event("webkitfullscreenchange"));
+      });
+      const skipButton = assertOverlayButton();
+
+      await act(async () => {
+        skipButton?.click();
+      });
+      expect(art.currentTime).toBeCloseTo(45.2, 2);
+    } finally {
+      if (originalFullscreenDesc) {
+        Object.defineProperty(document, "fullscreenElement", originalFullscreenDesc);
+      } else {
+        delete (document as { fullscreenElement?: unknown }).fullscreenElement;
+      }
+      if (originalWebkitCurrentDesc) {
+        Object.defineProperty(
+          document,
+          "webkitCurrentFullScreenElement",
+          originalWebkitCurrentDesc,
+        );
+      } else {
+        delete (document as { webkitCurrentFullScreenElement?: unknown })
+          .webkitCurrentFullScreenElement;
+      }
+    }
+
+    act(() => {
+      root.unmount();
+    });
+  });
+
+  it("restarts danmaku plugin after loading Episode 2 danmaku when clicking mixtv-next-episode in fullscreen leaves isStop true while playing", async () => {
+    const ep1DanmakuUrl = `/api/play/danmaku?${new URLSearchParams({
+      title: "资源站标题 S01E01",
+      play_episodes: "1",
+    }).toString()}`;
+    const ep2DanmakuUrl = `/api/play/danmaku?${new URLSearchParams({
+      title: "资源站标题 S01E02",
+      play_episodes: "2",
+    }).toString()}`;
+
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (input: RequestInfo | URL) => {
+        const url =
+          typeof input === "string"
+            ? input
+            : input instanceof URL
+              ? input.toString()
+              : input.url;
+
+        if (url === ep1DanmakuUrl) {
+          return new Response(
+            JSON.stringify({
+              loadMode: "full",
+              items: [{ text: "第一集弹幕", time: 5 }],
+              segments: [],
+            }),
+            { status: 200 },
+          );
+        }
+
+        if (url === ep2DanmakuUrl) {
+          return new Response(
+            JSON.stringify({
+              loadMode: "full",
+              items: [{ text: "第二集弹幕", time: 8 }],
+              segments: [],
+            }),
+            { status: 200 },
+          );
+        }
+
+        return new Response(JSON.stringify({}), { status: 200 });
+      }),
+    );
+
+    const initialData = createInitialData();
+    initialData.episodes = [
+      { duration: "未知", number: 1, title: "第1集" },
+      { duration: "未知", number: 2, title: "第2集" },
+    ];
+    initialData.sources = [
+      {
+        id: "episode-1",
+        latency: "在线播放",
+        name: "第1集",
+        quality: "HLS",
+        status: "流畅",
+        url: "https://media.test/1.m3u8",
+      },
+      {
+        id: "episode-2",
+        latency: "在线播放",
+        name: "第2集",
+        quality: "HLS",
+        status: "流畅",
+        url: "https://media.test/2.m3u8",
+      },
+    ];
+
+    const host = document.createElement("div");
+    document.body.append(host);
+    const root = createRoot(host);
+
+    await act(async () => {
+      root.render(<PlayPageShell initialData={initialData} />);
+    });
+    await act(async () => {
+      await Promise.resolve();
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+
+    const art = artplayerState.instances.at(-1);
+    if (!art) {
+      throw new Error("Artplayer was not initialized");
+    }
+
+    const plugin = art.plugins.artplayerPluginDanmuku as {
+      isStop: boolean;
+      start: ReturnType<typeof vi.fn>;
+    };
+
+    const originalFullscreenDesc = Object.getOwnPropertyDescriptor(document, "fullscreenElement");
+    try {
+      Object.defineProperty(document, "fullscreenElement", {
+        configurable: true,
+        get: () => art.template.$player,
+      });
+
+      await act(async () => {
+        document.dispatchEvent(new Event("fullscreenchange"));
+        art.emit("fullscreen", true);
+        art.playing = true;
+        art.emit("video:play", new Event("play"));
+      });
+
+      const nextEpisodeControl = artplayerState.controls.find(
+        (control) => control.name === "mixtv-next-episode",
+      );
+      if (!nextEpisodeControl?.click) {
+        throw new Error("mixtv-next-episode control was not registered");
+      }
+
+      // Simulate artplayer-plugin-danmuku pausing on episode transition/waiting so isStop=true
+      // even when the next episode starts playing before load(items) resolves.
+      plugin.isStop = true;
+      plugin.start.mockClear();
+      art.playing = true;
+
+      await act(async () => {
+        nextEpisodeControl.click?.();
+        art.playing = true;
+        await Promise.resolve();
+        await Promise.resolve();
+        await Promise.resolve();
+        await Promise.resolve();
+      });
+
+      expect(artplayerState.danmakuLoads).toContainEqual([
+        { text: "第二集弹幕", time: 8 },
+      ]);
+      expect(plugin.start).toHaveBeenCalled();
+      expect(plugin.isStop).toBe(false);
+    } finally {
+      if (originalFullscreenDesc) {
+        Object.defineProperty(document, "fullscreenElement", originalFullscreenDesc);
+      } else {
+        delete (document as { fullscreenElement?: unknown }).fullscreenElement;
+      }
+    }
+
+    act(() => {
+      root.unmount();
+    });
+  });
+
+  it("retries loading Episode 2 danmaku on video:playing after a failed danmaku response", async () => {
+    const ep1DanmakuUrl = `/api/play/danmaku?${new URLSearchParams({
+      title: "资源站标题 S01E01",
+      play_episodes: "1",
+    }).toString()}`;
+    const ep2DanmakuUrl = `/api/play/danmaku?${new URLSearchParams({
+      title: "资源站标题 S01E02",
+      play_episodes: "2",
+    }).toString()}`;
+
+    let ep2Attempts = 0;
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (input: RequestInfo | URL) => {
+        const url =
+          typeof input === "string"
+            ? input
+            : input instanceof URL
+              ? input.toString()
+              : input.url;
+
+        if (url === ep1DanmakuUrl) {
+          return new Response(
+            JSON.stringify({
+              loadMode: "full",
+              items: [{ text: "第一集弹幕", time: 5 }],
+              segments: [],
+            }),
+            { status: 200 },
+          );
+        }
+
+        if (url === ep2DanmakuUrl) {
+          ep2Attempts += 1;
+          if (ep2Attempts === 1) {
+            return new Response(JSON.stringify({ error: "temporary" }), {
+              status: 500,
+            });
+          }
+
+          return new Response(
+            JSON.stringify({
+              loadMode: "full",
+              items: [{ text: "重试成功弹幕", time: 12 }],
+              segments: [],
+            }),
+            { status: 200 },
+          );
+        }
+
+        return new Response(JSON.stringify({}), { status: 200 });
+      }),
+    );
+
+    vi.useFakeTimers();
+
+    const initialData = createInitialData();
+    initialData.episodes = [
+      { duration: "未知", number: 1, title: "第1集" },
+      { duration: "未知", number: 2, title: "第2集" },
+    ];
+    initialData.sources = [
+      {
+        id: "episode-1",
+        latency: "在线播放",
+        name: "第1集",
+        quality: "HLS",
+        status: "流畅",
+        url: "https://media.test/1.m3u8",
+      },
+      {
+        id: "episode-2",
+        latency: "在线播放",
+        name: "第2集",
+        quality: "HLS",
+        status: "流畅",
+        url: "https://media.test/2.m3u8",
+      },
+    ];
+
+    const host = document.createElement("div");
+    document.body.append(host);
+    const root = createRoot(host);
+
+    await act(async () => {
+      root.render(<PlayPageShell initialData={initialData} />);
+    });
+    await act(async () => {
+      await Promise.resolve();
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+
+    const art = artplayerState.instances.at(-1);
+    if (!art) {
+      throw new Error("Artplayer was not initialized");
+    }
+
+    const nextEpisodeControl = artplayerState.controls.find(
+      (control) => control.name === "mixtv-next-episode",
+    );
+    if (!nextEpisodeControl?.click) {
+      throw new Error("mixtv-next-episode control was not registered");
+    }
+
+    await act(async () => {
+      nextEpisodeControl.click?.();
+      await Promise.resolve();
+      await Promise.resolve();
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+
+    expect(ep2Attempts).toBe(1);
+
+    // Advance past the 5s retry cooldown and trigger video:playing
+    vi.advanceTimersByTime(5100);
+    await act(async () => {
+      art.playing = true;
+      art.emit("video:playing", new Event("playing"));
+      await Promise.resolve();
+      await Promise.resolve();
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+
+    expect(ep2Attempts).toBe(2);
+    expect(artplayerState.danmakuLoads).toContainEqual([
+      { text: "重试成功弹幕", time: 12 },
+    ]);
+
+    act(() => {
+      root.unmount();
+    });
+  });
+
+  it("preloads segmented danmaku for the post-intro timestamp immediately after intro auto-skip on Episode 2", async () => {
+    localStorage.setItem(
+      "mixtv.playback.ad-skip-series.v1",
+      JSON.stringify({
+        "dyttzyapi.com:80474": {
+          introOutroSkipMode: "auto",
+          introSeconds: 120,
+          customRanges: [],
+        },
+      }),
+    );
+
+    const ep1DanmakuUrl = `/api/play/danmaku?${new URLSearchParams({
+      title: "资源站标题 S01E01",
+      play_episodes: "1",
+    }).toString()}`;
+    const ep2DanmakuUrl = `/api/play/danmaku?${new URLSearchParams({
+      title: "资源站标题 S01E02",
+      play_episodes: "2",
+    }).toString()}`;
+
+    const requestedSegmentUrls: string[] = [];
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+        const url =
+          typeof input === "string"
+            ? input
+            : input instanceof URL
+              ? input.toString()
+              : input.url;
+
+        if (url === ep1DanmakuUrl) {
+          return new Response(
+            JSON.stringify({
+              loadMode: "segment",
+              items: [],
+              segments: [
+                { start: 0, end: 100, type: "qq", url: "https://seg.test/ep1-0" },
+              ],
+            }),
+            { status: 200 },
+          );
+        }
+
+        if (url === ep2DanmakuUrl) {
+          return new Response(
+            JSON.stringify({
+              loadMode: "segment",
+              items: [],
+              segments: [
+                { start: 0, end: 100, type: "qq", url: "https://seg.test/ep2-0" },
+                { start: 100, end: 200, type: "qq", url: "https://seg.test/ep2-100" },
+                { start: 200, end: 300, type: "qq", url: "https://seg.test/ep2-200" },
+              ],
+            }),
+            { status: 200 },
+          );
+        }
+
+        if (url === "/api/play/danmaku" && init?.method === "POST") {
+          const parsed = JSON.parse(String(init.body ?? "{}")) as {
+            segment?: { url?: string };
+          };
+          if (parsed.segment?.url) {
+            requestedSegmentUrls.push(parsed.segment.url);
+          }
+          return new Response(
+            JSON.stringify({
+              items: [{ text: "片头后分片弹幕", time: 125 }],
+            }),
+            { status: 200 },
+          );
+        }
+
+        return new Response(JSON.stringify({}), { status: 200 });
+      }),
+    );
+
+    const initialData = createInitialData();
+    initialData.episodes = [
+      { duration: "未知", number: 1, title: "第1集" },
+      { duration: "未知", number: 2, title: "第2集" },
+    ];
+    initialData.sources = [
+      {
+        id: "episode-1",
+        latency: "在线播放",
+        name: "第1集",
+        quality: "HLS",
+        status: "流畅",
+        url: "https://media.test/1.m3u8",
+      },
+      {
+        id: "episode-2",
+        latency: "在线播放",
+        name: "第2集",
+        quality: "HLS",
+        status: "流畅",
+        url: "https://media.test/2.m3u8",
+      },
+    ];
+
+    const host = document.createElement("div");
+    document.body.append(host);
+    const root = createRoot(host);
+
+    await act(async () => {
+      root.render(<PlayPageShell initialData={initialData} />);
+    });
+    await act(async () => {
+      await Promise.resolve();
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+
+    const art = artplayerState.instances.at(-1);
+    if (!art) {
+      throw new Error("Artplayer was not initialized");
+    }
+
+    art.duration = 2708;
+    (art.video as { readyState: number }).readyState = 2;
+
+    const nextEpisodeControl = artplayerState.controls.find(
+      (control) => control.name === "mixtv-next-episode",
+    );
+    if (!nextEpisodeControl?.click) {
+      throw new Error("mixtv-next-episode control was not registered");
+    }
+
+    requestedSegmentUrls.length = 0;
+
+    await act(async () => {
+      nextEpisodeControl.click?.();
+      await Promise.resolve();
+      await Promise.resolve();
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+
+    expect(art.currentTime).toBeCloseTo(120.2, 2);
+    expect(requestedSegmentUrls).toContain("https://seg.test/ep2-100");
+    expect(requestedSegmentUrls).toContain("https://seg.test/ep2-200");
 
     act(() => {
       root.unmount();

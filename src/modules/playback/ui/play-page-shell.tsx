@@ -169,6 +169,24 @@ function getArtplayerDanmakuPlugin(
   return art.plugins.artplayerPluginDanmuku as DanmakuPluginResult | undefined;
 }
 
+function resumeDanmakuPluginIfPlaying(
+  art: Artplayer,
+  danmakuPlugin: DanmakuPluginResult,
+) {
+  const pluginWithRuntime = danmakuPlugin as DanmakuPluginResult & {
+    isStop?: boolean;
+    start?: () => void;
+  };
+
+  if (
+    art.playing &&
+    pluginWithRuntime.isStop &&
+    typeof pluginWithRuntime.start === "function"
+  ) {
+    pluginWithRuntime.start();
+  }
+}
+
 function findPlaybackDanmakuSpeedStepByName(
   name: string | null | undefined,
 ): PlaybackDanmakuSpeedStep | undefined {
@@ -1191,6 +1209,10 @@ export function PlayPageShell({
   const artContainerRef = useRef<HTMLDivElement>(null);
   const artPlayerRef = useRef<Artplayer | null>(null);
   const [artPlayerHost, setArtPlayerHost] = useState<HTMLElement | null>(null);
+  const [skipOverlayHost, setSkipOverlayHost] = useState<HTMLElement | null>(
+    null,
+  );
+  const skipOverlayHostRef = useRef<HTMLDivElement | null>(null);
   const [fullscreenHost, setFullscreenHost] = useState<HTMLElement | null>(null);
   const hasAppliedResumeTimeRef = useRef(false);
   const hasPlaybackStartedRef = useRef(false);
@@ -1295,6 +1317,12 @@ export function PlayPageShell({
   } | null>(null);
   const [adSkipModalOpen, setAdSkipModalOpen] = useState(false);
   const autoSkippedSegmentKeysRef = useRef<Set<string>>(new Set());
+  const pendingAutoSkipRef = useRef<{
+    key: string;
+    targetTime: number;
+    minConfirmedTime: number;
+    attempts: number;
+  } | null>(null);
   const danmakuPreferencesRef = useRef(danmakuPreferences);
   const activeEpisodeRef = useRef(activeEpisode);
   const isPlayingRef = useRef(isPlaying);
@@ -1308,6 +1336,7 @@ export function PlayPageShell({
   const awaitingNewMediaMetadataRef = useRef(false);
   const wasPrematureSwitchResolveRef = useRef(false);
   const loadedSourceUrlRef = useRef("");
+  const switchSeqRef = useRef(0);
   const danmakuSegmentsRef = useRef<PlaybackDanmakuSegment[]>([]);
   const loadedDanmakuSegmentIndexesRef = useRef<Set<number>>(new Set());
   const inFlightDanmakuSegmentIndexesRef = useRef<Set<number>>(new Set());
@@ -1317,6 +1346,8 @@ export function PlayPageShell({
   const danmakuAbortControllerRef = useRef<AbortController | null>(null);
   const artInstanceIdRef = useRef(0);
   const lastLoadedDanmakuKeyRef = useRef("");
+  const lastFailedDanmakuKeyRef = useRef("");
+  const danmakuRetryAfterRef = useRef(0);
 
   const episodeGroups = useMemo(
     () => (playbackData ? getEpisodeGroups(playbackData.episodes) : []),
@@ -1445,21 +1476,14 @@ export function PlayPageShell({
         });
 
         if (!response.ok) {
-          return { loadMode: "full", items: [], segments: [] };
+          return null;
         }
 
         const payload = (await response.json()) as unknown;
 
         return readPlaybackDanmakuResult(payload);
-      } catch (error) {
-        if (
-          signal?.aborted ||
-          (error instanceof DOMException && error.name === "AbortError")
-        ) {
-          return null;
-        }
-
-        return { loadMode: "full", items: [], segments: [] };
+      } catch {
+        return null;
       }
     },
     [currentPlaybackDanmakuUrl],
@@ -1568,6 +1592,13 @@ export function PlayPageShell({
       updateDetectedIntroOutro();
 
       await danmakuPlugin.load(items);
+      if (
+        artPlayerRef.current === art &&
+        danmakuRequestSeqRef.current === requestSeq &&
+        activeDanmakuEpisodeRef.current === episodeAtRequest
+      ) {
+        resumeDanmakuPluginIfPlaying(art, danmakuPlugin);
+      }
     } catch {
       // 分片加载失败不锁定索引，设置短冷却后允许后续 timeupdate / seeked 重试。
       if (!signal?.aborted && danmakuRequestSeqRef.current === requestSeq) {
@@ -1610,7 +1641,17 @@ export function PlayPageShell({
       return;
     }
 
+    if (
+      lastLoadedDanmakuKeyRef.current === "" &&
+      lastFailedDanmakuKeyRef.current === loadKey &&
+      Date.now() < danmakuRetryAfterRef.current
+    ) {
+      return;
+    }
+
     lastLoadedDanmakuKeyRef.current = loadKey;
+    lastFailedDanmakuKeyRef.current = "";
+    danmakuRetryAfterRef.current = 0;
 
     const requestSeq = ++danmakuRequestSeqRef.current;
     danmakuAbortControllerRef.current?.abort();
@@ -1627,7 +1668,19 @@ export function PlayPageShell({
     detectedIntroOutroRef.current = {};
 
     // 无参 load() 清空旧弹幕队列，避免切集残留。
-    await danmakuPlugin.load();
+    try {
+      await danmakuPlugin.load();
+    } catch {
+      // 清空队列失败时不阻塞新剧集弹幕请求。
+    }
+
+    if (
+      controller.signal.aborted ||
+      artPlayerRef.current !== art ||
+      danmakuRequestSeqRef.current !== requestSeq
+    ) {
+      return;
+    }
 
     const result = await loadPlaybackDanmaku(controller.signal);
 
@@ -1638,6 +1691,10 @@ export function PlayPageShell({
     ) {
       if (!result && danmakuRequestSeqRef.current === requestSeq) {
         lastLoadedDanmakuKeyRef.current = "";
+        if (!controller.signal.aborted) {
+          lastFailedDanmakuKeyRef.current = loadKey;
+          danmakuRetryAfterRef.current = Date.now() + 5000;
+        }
       }
       return;
     }
@@ -1662,6 +1719,12 @@ export function PlayPageShell({
       }
       updateDetectedIntroOutro();
       await danmakuPlugin.load(result.items);
+      if (
+        artPlayerRef.current === art &&
+        danmakuRequestSeqRef.current === requestSeq
+      ) {
+        resumeDanmakuPluginIfPlaying(art, danmakuPlugin);
+      }
     }
   }, [
     activeEpisode,
@@ -1703,6 +1766,7 @@ export function PlayPageShell({
     detectedIntroOutroRef.current = {};
     accumulatedDanmakuRef.current = [];
     autoSkippedSegmentKeysRef.current.clear();
+    pendingAutoSkipRef.current = null;
   }, [playbackAdContextKey]);
   const evaluatePlaybackAdSkip = useCallback((art: Artplayer) => {
     if (isSwitchingUrlRef.current || awaitingNewMediaMetadataRef.current) {
@@ -1722,6 +1786,7 @@ export function PlayPageShell({
       effective.adSkipMode === "off" &&
       effective.introOutroSkipMode === "off"
     ) {
+      pendingAutoSkipRef.current = null;
       setActiveAdState((prev) => (prev ? null : prev));
       return;
     }
@@ -1740,14 +1805,96 @@ export function PlayPageShell({
       (segment) => getEffectiveSkipModeForSegment(segment, effective) !== "off",
     );
     const active = findActiveAdSegment(merged, art.currentTime);
+    const activeKey = active ? getAdSegmentKey(active) : null;
+
+    const pending = pendingAutoSkipRef.current;
+    if (
+      pending &&
+      (!active ||
+        activeKey !== pending.key ||
+        art.currentTime >= pending.minConfirmedTime) &&
+      !art.video.seeking
+    ) {
+      autoSkippedSegmentKeysRef.current.add(pending.key);
+      pendingAutoSkipRef.current = null;
+    }
 
     if (!active) {
       setActiveAdState((prev) => (prev ? null : prev));
       return;
     }
 
-    const key = getAdSegmentKey(active);
+    const key = activeKey!;
     const segmentMode = getEffectiveSkipModeForSegment(active, effective);
+
+    const haveMetadataState =
+      typeof HTMLMediaElement !== "undefined" &&
+      typeof HTMLMediaElement.HAVE_METADATA === "number"
+        ? HTMLMediaElement.HAVE_METADATA
+        : 1;
+    const seekable = art.video.seekable;
+    let hasSeekableRange = !seekable || seekable.length > 0;
+    if (
+      hasSeekableRange &&
+      seekable &&
+      seekable.length > 0 &&
+      typeof seekable.end === "function"
+    ) {
+      try {
+        const maxSeekable = seekable.end(seekable.length - 1);
+        if (
+          active.kind !== "outro" &&
+          Number.isFinite(maxSeekable) &&
+          maxSeekable < active.end - 0.3
+        ) {
+          hasSeekableRange = false;
+        }
+      } catch {
+        hasSeekableRange = false;
+      }
+    }
+    const canSeek =
+      duration !== undefined &&
+      art.video.readyState >= haveMetadataState &&
+      !art.video.seeking &&
+      hasSeekableRange;
+
+    const currentPending = pendingAutoSkipRef.current;
+    if (currentPending && currentPending.key === key) {
+      if (segmentMode !== "auto") {
+        pendingAutoSkipRef.current = null;
+      } else if (art.video.seeking) {
+        setActiveAdState((prev) => (prev ? null : prev));
+        return;
+      } else if (art.currentTime < currentPending.minConfirmedTime) {
+        if (currentPending.attempts < 5 && canSeek) {
+          art.currentTime = currentPending.targetTime;
+          currentPlaybackSecondsRef.current = currentPending.targetTime;
+          preloadUpcomingDanmakuSegmentsRef.current();
+          currentPending.attempts += 1;
+          art.notice.show =
+            active.kind === "outro"
+              ? "已自动跳过片尾"
+              : active.kind === "intro"
+                ? "已自动跳过片头"
+                : `已自动跳过 ${Math.max(1, Math.round(active.end - active.start))} 秒广告`;
+          setActiveAdState(null);
+          if (
+            !art.video.seeking &&
+            art.currentTime >= currentPending.minConfirmedTime
+          ) {
+            autoSkippedSegmentKeysRef.current.add(key);
+            pendingAutoSkipRef.current = null;
+          }
+          return;
+        }
+
+        if (currentPending.attempts >= 5) {
+          autoSkippedSegmentKeysRef.current.add(key);
+          pendingAutoSkipRef.current = null;
+        }
+      }
+    }
 
     if (
       segmentMode === "auto" &&
@@ -1755,34 +1902,21 @@ export function PlayPageShell({
     ) {
       if (active.kind === "outro" && hasNextEpisodeRef.current) {
         autoSkippedSegmentKeysRef.current.add(key);
+        pendingAutoSkipRef.current = null;
         art.notice.show = "已自动跳过片尾，进入下一集";
         setActiveAdState(null);
         playbackActionsRef.current.playNextEpisode();
         return;
       }
 
-      const haveMetadataState =
-        typeof HTMLMediaElement !== "undefined" &&
-        typeof HTMLMediaElement.HAVE_METADATA === "number"
-          ? HTMLMediaElement.HAVE_METADATA
-          : 1;
-      const hasSeekableRange =
-        !art.video.seekable || art.video.seekable.length > 0;
-      const canSeek =
-        duration !== undefined &&
-        art.video.readyState >= haveMetadataState &&
-        !art.video.seeking &&
-        hasSeekableRange;
-
       if (canSeek) {
-        autoSkippedSegmentKeysRef.current.add(key);
-
         const targetTime =
           active.kind === "outro"
             ? duration
             : Math.min(duration, active.end + 0.2);
         art.currentTime = targetTime;
         currentPlaybackSecondsRef.current = targetTime;
+        preloadUpcomingDanmakuSegmentsRef.current();
         art.notice.show =
           active.kind === "outro"
             ? "已自动跳过片尾"
@@ -1790,6 +1924,23 @@ export function PlayPageShell({
               ? "已自动跳过片头"
               : `已自动跳过 ${Math.max(1, Math.round(active.end - active.start))} 秒广告`;
         setActiveAdState(null);
+
+        const minConfirmedTime =
+          active.kind === "outro"
+            ? Math.max(0, targetTime - 1)
+            : Math.max(0, active.end - 0.3);
+
+        if (!art.video.seeking && art.currentTime >= minConfirmedTime) {
+          autoSkippedSegmentKeysRef.current.add(key);
+          pendingAutoSkipRef.current = null;
+        } else {
+          pendingAutoSkipRef.current = {
+            key,
+            targetTime,
+            minConfirmedTime,
+            attempts: 1,
+          };
+        }
         return;
       }
     }
@@ -1815,6 +1966,7 @@ export function PlayPageShell({
       adSkipRuleRef.current = nextRule;
       setAdSkipRulesBySource(nextRules);
       autoSkippedSegmentKeysRef.current.clear();
+      pendingAutoSkipRef.current = null;
 
       const nextEffective = resolveEffectiveAdSkipSettings(
         nextRule,
@@ -1838,6 +1990,7 @@ export function PlayPageShell({
       seriesAdConfigRef.current = nextConfig;
       setSeriesAdConfigsByKey(nextConfigs);
       autoSkippedSegmentKeysRef.current.clear();
+      pendingAutoSkipRef.current = null;
 
       const nextEffective = resolveEffectiveAdSkipSettings(
         adSkipRuleRef.current,
@@ -1870,6 +2023,7 @@ export function PlayPageShell({
 
       art.currentTime = nextTime;
       currentPlaybackSecondsRef.current = nextTime;
+      preloadUpcomingDanmakuSegmentsRef.current();
       setActiveAdState(null);
 
       if (noticeText) {
@@ -1884,6 +2038,7 @@ export function PlayPageShell({
     }
 
     autoSkippedSegmentKeysRef.current.add(getAdSegmentKey(activeAdSegment));
+    pendingAutoSkipRef.current = null;
 
     if (activeAdSegment.kind === "outro") {
       if (hasNextEpisodeRef.current) {
@@ -2241,6 +2396,9 @@ export function PlayPageShell({
 
       shouldResumePlaybackRef.current = isPlayingRef.current;
       hasPlaybackStartedRef.current = false;
+      pendingAutoSkipRef.current = null;
+      lastFailedDanmakuKeyRef.current = "";
+      danmakuRetryAfterRef.current = 0;
 
       if (art && isDifferentSource) {
         isSwitchingUrlRef.current = true;
@@ -2474,6 +2632,7 @@ export function PlayPageShell({
               const player = artInstance as ArtplayerWithHls;
 
               autoSkippedSegmentKeysRef.current.clear();
+      pendingAutoSkipRef.current = null;
               detectedAdSegmentsRef.current = [];
               player.hls?.destroy();
               player.hls = undefined;
@@ -2536,8 +2695,26 @@ export function PlayPageShell({
 
         artInstanceIdRef.current += 1;
         lastLoadedDanmakuKeyRef.current = "";
+        lastFailedDanmakuKeyRef.current = "";
+        danmakuRetryAfterRef.current = 0;
         artPlayerRef.current = art;
-        setArtPlayerHost(art.template?.$player ?? null);
+        const playerEl = art.template?.$player ?? null;
+        setArtPlayerHost(playerEl);
+        let overlayEl: HTMLDivElement | null = null;
+        if (playerEl) {
+          overlayEl = document.createElement("div");
+          overlayEl.dataset.mixtvSkipOverlay = "true";
+          overlayEl.style.position = "absolute";
+          overlayEl.style.inset = "0";
+          overlayEl.style.zIndex = "110";
+          overlayEl.style.pointerEvents = "none";
+          overlayEl.style.overflow = "visible";
+          overlayEl.style.transform = "translate3d(0, 0, 0)";
+          overlayEl.style.webkitTransform = "translate3d(0, 0, 0)";
+          playerEl.append(overlayEl);
+        }
+        skipOverlayHostRef.current = overlayEl;
+        setSkipOverlayHost(overlayEl);
         art.playbackRate = 1;
         art.volume = volumeRef.current / 100;
         art.muted = volumeRef.current === 0;
@@ -2614,6 +2791,7 @@ export function PlayPageShell({
           } else {
             evaluatePlaybackAdSkipRef.current(art);
           }
+          void loadPlaybackDanmakuIntoPluginRef.current();
         });
         art.on("video:durationchange", () => {
           if (Number.isFinite(art.duration) && art.duration > 0) {
@@ -2644,6 +2822,10 @@ export function PlayPageShell({
           setPlaybackPosterVisible(art, false);
           evaluatePlaybackAdSkipRef.current(art);
         });
+        art.on("video:playing", () => {
+          evaluatePlaybackAdSkipRef.current(art);
+          void loadPlaybackDanmakuIntoPluginRef.current();
+        });
         art.on("video:pause", () => {
           setIsPlaying(false);
           uploadPlaybackProgressRef.current();
@@ -2668,6 +2850,11 @@ export function PlayPageShell({
           capturePlaybackCoverRef.current(art);
         });
         art.on("fullscreen", () => {
+          const playerEl = art.template?.$player;
+          const overlayEl = skipOverlayHostRef.current;
+          if (playerEl && overlayEl && overlayEl.parentElement !== playerEl) {
+            playerEl.append(overlayEl);
+          }
           evaluatePlaybackAdSkipRef.current(art);
         });
         art.on("fullscreenWeb", (state) => {
@@ -2717,8 +2904,15 @@ export function PlayPageShell({
       isMounted = false;
       danmakuAbortControllerRef.current?.abort();
       lastLoadedDanmakuKeyRef.current = "";
+      lastFailedDanmakuKeyRef.current = "";
+      danmakuRetryAfterRef.current = 0;
       artPlayerRef.current?.destroy(false);
       artPlayerRef.current = null;
+      if (skipOverlayHostRef.current) {
+        skipOverlayHostRef.current.remove();
+        skipOverlayHostRef.current = null;
+      }
+      setSkipOverlayHost(null);
       setArtPlayerHost(null);
       setFullscreenHost(null);
     };
@@ -2782,16 +2976,30 @@ export function PlayPageShell({
     }
 
     const syncFullscreenHost = () => {
+      const doc = document as Document & {
+        webkitFullscreenElement?: Element | null;
+        webkitCurrentFullScreenElement?: Element | null;
+        mozFullScreenElement?: Element | null;
+      };
       const fsEl =
-        document.fullscreenElement ??
-        (document as Document & { webkitFullscreenElement?: Element | null })
-          .webkitFullscreenElement ??
+        doc.fullscreenElement ??
+        doc.webkitFullscreenElement ??
+        doc.webkitCurrentFullScreenElement ??
+        doc.mozFullScreenElement ??
         null;
+
+      const overlayEl = skipOverlayHostRef.current;
+      if (artPlayerHost && overlayEl && overlayEl.parentElement !== artPlayerHost) {
+        artPlayerHost.append(overlayEl);
+      }
 
       if (
         fsEl instanceof HTMLElement &&
+        !(fsEl instanceof HTMLVideoElement) &&
         artPlayerHost &&
-        (fsEl === artPlayerHost || fsEl.contains(artPlayerHost))
+        fsEl !== artPlayerHost &&
+        !fsEl.contains(artPlayerHost) &&
+        artContainerRef.current?.contains(fsEl)
       ) {
         setFullscreenHost(fsEl);
       } else {
@@ -2802,10 +3010,12 @@ export function PlayPageShell({
     syncFullscreenHost();
     document.addEventListener("fullscreenchange", syncFullscreenHost);
     document.addEventListener("webkitfullscreenchange", syncFullscreenHost);
+    document.addEventListener("mozfullscreenchange", syncFullscreenHost);
 
     return () => {
       document.removeEventListener("fullscreenchange", syncFullscreenHost);
       document.removeEventListener("webkitfullscreenchange", syncFullscreenHost);
+      document.removeEventListener("mozfullscreenchange", syncFullscreenHost);
     };
   }, [artPlayerHost]);
 
@@ -2888,6 +3098,7 @@ export function PlayPageShell({
     awaitingNewMediaMetadataRef.current = true;
     wasPrematureSwitchResolveRef.current = false;
     loadedSourceUrlRef.current = currentSource.url;
+    const switchSeq = ++switchSeqRef.current;
     if (art) {
       art.poster = playbackCoverDefaultUrl;
       setPlaybackPosterVisible(art, true);
@@ -2897,6 +3108,9 @@ export function PlayPageShell({
     void art
       .switchUrl(currentSource.url)
       .then(() => {
+        if (switchSeqRef.current !== switchSeq) {
+          return;
+        }
         isSwitchingUrlRef.current = false;
         if (awaitingNewMediaMetadataRef.current) {
           wasPrematureSwitchResolveRef.current = true;
@@ -2923,6 +3137,9 @@ export function PlayPageShell({
         }
       })
       .catch(() => {
+        if (switchSeqRef.current !== switchSeq) {
+          return;
+        }
         isSwitchingUrlRef.current = false;
         awaitingNewMediaMetadataRef.current = false;
         wasPrematureSwitchResolveRef.current = false;
@@ -3269,7 +3486,7 @@ export function PlayPageShell({
     );
   }
 
-  const skipButtonPortalHost = fullscreenHost ?? artPlayerHost;
+  const skipButtonPortalHost = fullscreenHost ?? skipOverlayHost ?? artPlayerHost;
   const manualSkipButton =
     activeAdSegment &&
     getEffectiveSkipModeForSegment(
@@ -3293,8 +3510,9 @@ export function PlayPageShell({
           transform: "translate3d(0, 0, 0)",
           WebkitTransform: "translate3d(0, 0, 0)",
           willChange: "transform",
+          isolation: "isolate",
         }}
-        className="pointer-events-auto inline-flex cursor-pointer items-center gap-2 rounded-full border border-white/25 bg-black/75 px-4 py-2 text-xs font-medium text-white shadow-lg backdrop-blur-md transition-colors hover:bg-black/90"
+        className="pointer-events-auto inline-flex cursor-pointer items-center gap-2 rounded-full border border-white/25 bg-black/80 px-4 py-2 text-xs font-medium text-white shadow-lg transition-colors hover:bg-black/95"
       >
         <FastForwardOutlined />
         <span>
