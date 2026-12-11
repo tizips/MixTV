@@ -113,7 +113,7 @@ const defaultPlaybackDanmakuSettings: PlaybackDanmakuPreferences = {
   mode: 0,
   modes: [0, 1, 2],
   opacity: 0.85,
-  speed: 7.5,
+  speed: 15,
   synchronousPlayback: true,
   visible: true,
 };
@@ -164,6 +164,92 @@ function getArtplayerDanmakuPlugin(
   art: Artplayer,
 ): DanmakuPluginResult | undefined {
   return art.plugins.artplayerPluginDanmuku as DanmakuPluginResult | undefined;
+}
+
+function findPlaybackDanmakuSpeedStepByName(
+  name: string | null | undefined,
+): PlaybackDanmakuSpeedStep | undefined {
+  const trimmed = name?.trim();
+
+  if (!trimmed) {
+    return undefined;
+  }
+
+  return playbackDanmakuSpeedSteps.find((step) => step.name === trimmed);
+}
+
+function findNearestPlaybackDanmakuSpeedStepIndex(speed: number): number {
+  const exactIndex = playbackDanmakuSpeedSteps.findIndex(
+    (step) => step.value === speed,
+  );
+
+  if (exactIndex >= 0) {
+    return exactIndex;
+  }
+
+  let bestIndex = 0;
+  let bestDiff = Math.abs(playbackDanmakuSpeedSteps[0]!.value - speed);
+
+  for (let index = 1; index < playbackDanmakuSpeedSteps.length; index += 1) {
+    const diff = Math.abs(playbackDanmakuSpeedSteps[index]!.value - speed);
+
+    if (diff < bestDiff) {
+      bestDiff = diff;
+      bestIndex = index;
+    }
+  }
+
+  return bestIndex;
+}
+
+function readDanmakuSpeedLabelFromPlayer(art: Artplayer): string | undefined {
+  const playerElement = (
+    art as Artplayer & { template?: { $player?: ParentNode } }
+  ).template?.$player;
+
+  return (
+    playerElement
+      ?.querySelector(".apd-config-speed .apd-value")
+      ?.textContent?.trim() || undefined
+  );
+}
+
+function syncDanmakuSpeedWithPlugin(art: Artplayer, speed: number) {
+  const normalizedSpeed = clamp(
+    speed,
+    minPlaybackDanmakuSpeed,
+    maxPlaybackDanmakuSpeed,
+  );
+  const danmakuPlugin = getArtplayerDanmakuPlugin(art);
+
+  if (danmakuPlugin?.option) {
+    danmakuPlugin.option.speed = normalizedSpeed;
+  }
+
+  const stepIndex = findNearestPlaybackDanmakuSpeedStepIndex(normalizedSpeed);
+  const step = playbackDanmakuSpeedSteps[stepIndex];
+  const playerElement = (
+    art as Artplayer & { template?: { $player?: ParentNode } }
+  ).template?.$player;
+  const speedContainer = playerElement?.querySelector(".apd-config-speed");
+
+  if (!step || !speedContainer) {
+    return;
+  }
+
+  const valueElement = speedContainer.querySelector(".apd-value");
+
+  if (valueElement) {
+    valueElement.textContent = step.name;
+  }
+
+  const dotElement = speedContainer.querySelector<HTMLElement>(".apd-slider-dot");
+
+  if (dotElement && playbackDanmakuSpeedSteps.length > 1) {
+    const percentage =
+      (stepIndex / (playbackDanmakuSpeedSteps.length - 1)) * 100;
+    dotElement.style.left = `${percentage}%`;
+  }
 }
 
 function getEpisodeGroups(episodes: Episode[]) {
@@ -545,7 +631,11 @@ function normalizePlaybackDanmakuPreferences(
         : defaultPlaybackDanmakuSettings.opacity,
     speed:
       typeof record.speed === "number" && Number.isFinite(record.speed)
-        ? clamp(record.speed, 1, 10)
+        ? clamp(
+            record.speed,
+            minPlaybackDanmakuSpeed,
+            maxPlaybackDanmakuSpeed,
+          )
         : defaultPlaybackDanmakuSettings.speed,
     synchronousPlayback:
       typeof record.synchronousPlayback === "boolean"
@@ -2075,6 +2165,11 @@ export function PlayPageShell({
             artplayerPluginDanmuku({
               danmuku: [] as Danmu[],
               ...danmakuPreferencesRef.current,
+              SPEED: {
+                min: 0,
+                max: playbackDanmakuSpeedSteps.length - 1,
+                steps: playbackDanmakuSpeedSteps.map((step) => ({ ...step })),
+              } as DanmakuOption["SPEED"],
             }),
           ],
           customType: {
@@ -2261,11 +2356,20 @@ export function PlayPageShell({
           }
         });
         art.on("artplayerPluginDanmuku:config", (option) => {
+          const matchedStep = findPlaybackDanmakuSpeedStepByName(
+            readDanmakuSpeedLabelFromPlayer(art),
+          );
+
+          if (matchedStep && option && typeof option === "object") {
+            (option as { speed?: number }).speed = matchedStep.value;
+          }
+
           const nextPreferences = normalizePlaybackDanmakuPreferences(option);
 
           setDanmakuPreferences(nextPreferences);
           storePlaybackDanmakuSettings(nextPreferences);
         });
+        syncDanmakuSpeedWithPlugin(art, danmakuPreferencesRef.current.speed);
         art.on("error", () => {
           setPlaybackError("视频加载失败，请稍后重试或切换线路。");
         });

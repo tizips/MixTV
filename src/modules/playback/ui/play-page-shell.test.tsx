@@ -34,6 +34,7 @@ const artplayerState = vi.hoisted(() => ({
   controls: [] as Array<{ html?: string; name?: string; position?: string; tooltip?: string; index?: number }>,
   danmakuLoads: [] as unknown[][],
   danmakuOptions: [] as Array<Record<string, unknown>>,
+  onConstruct: null as ((art: FakeArtplayer) => void) | null,
   options: [] as ArtplayerInitOptions[],
   settings: [] as Array<{ name?: string; html?: string }>,
 }));
@@ -63,7 +64,8 @@ class FakeArtplayer {
     videoWidth: 1280,
   } as HTMLVideoElement;
   volume = 0;
-  plugins = {};
+  plugins: Record<string, unknown> = {};
+  template: { $player: HTMLElement };
   controls = {
     add: (option: { html?: string; name?: string; position?: string; tooltip?: string; index?: number }) => {
       artplayerState.controls.push(option);
@@ -81,7 +83,9 @@ class FakeArtplayer {
   constructor(options: ArtplayerInitOptions) {
     this.url = options.url;
     this.poster = options.poster ?? "";
+    this.template = { $player: document.createElement("div") };
     this.plugins = Object.fromEntries((options.plugins ?? []).map((plugin) => [plugin.name, plugin]));
+    artplayerState.onConstruct?.(this);
     artplayerState.options.push(options);
     artplayerState.instances.push(this);
   }
@@ -131,6 +135,10 @@ vi.mock("artplayer-plugin-danmuku", () => ({
       mode: 0,
       modes: [0, 1, 2],
       opacity: 0.85,
+      option: {
+        ...options,
+        speed: Math.min(10, Number(options.speed ?? 5)),
+      },
       speed: 7.5,
       name: "artplayerPluginDanmuku",
       antiOverlap: true,
@@ -197,6 +205,7 @@ afterEach(() => {
   artplayerState.controls = [];
   artplayerState.danmakuLoads = [];
   artplayerState.danmakuOptions = [];
+  artplayerState.onConstruct = null;
   artplayerState.options = [];
   artplayerState.settings = [];
   hlsState.instances = [];
@@ -857,6 +866,121 @@ describe("PlayPageShell client playback cover", () => {
 
     act(() => {
       root.unmount();
+    });
+  });
+
+  it("uses extended danmaku speed steps and restores uncapped speeds past the plugin 10s limit", async () => {
+    const host = document.createElement("div");
+    document.body.append(host);
+    const root = createRoot(host);
+
+    await act(async () => {
+      root.render(<PlayPageShell initialData={createInitialData()} />);
+    });
+    await act(async () => {
+      await Promise.resolve();
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+
+    expect(artplayerState.danmakuOptions.at(-1)).toEqual(
+      expect.objectContaining({
+        speed: 15,
+        SPEED: {
+          min: 0,
+          max: 4,
+          steps: [
+            { name: "极慢", value: 24 },
+            { name: "较慢", value: 19, hide: true },
+            { name: "适中", value: 15 },
+            { name: "较快", value: 11, hide: true },
+            { name: "极快", value: 8 },
+          ],
+        },
+      }),
+    );
+
+    const defaultArt = artplayerState.instances.at(-1);
+    const defaultPlugin = defaultArt?.plugins.artplayerPluginDanmuku as
+      | { option?: { speed?: number } }
+      | undefined;
+    expect(defaultPlugin?.option?.speed).toBe(15);
+
+    act(() => {
+      root.unmount();
+    });
+
+    localStorage.setItem(
+      "mixtv.playback.danmaku",
+      JSON.stringify({
+        speed: 24,
+      }),
+    );
+    artplayerState.onConstruct = (art) => {
+      art.template.$player.innerHTML = `
+        <div class="apd-config-speed">
+          <div class="apd-slider">
+            <div class="apd-slider-dot" style="left: 50%"></div>
+          </div>
+          <div class="apd-value">适中</div>
+        </div>
+      `;
+    };
+
+    const secondHost = document.createElement("div");
+    document.body.append(secondHost);
+    const secondRoot = createRoot(secondHost);
+
+    await act(async () => {
+      secondRoot.render(<PlayPageShell initialData={createInitialData()} />);
+    });
+    await act(async () => {
+      await Promise.resolve();
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+
+    const art = artplayerState.instances.at(-1);
+
+    if (!art) {
+      throw new Error("Artplayer was not initialized");
+    }
+
+    const plugin = art.plugins.artplayerPluginDanmuku as
+      | { option?: { speed?: number } }
+      | undefined;
+    expect(plugin?.option?.speed).toBe(24);
+    expect(
+      art.template.$player.querySelector(".apd-config-speed .apd-value")?.textContent,
+    ).toBe("极慢");
+    expect(
+      art.template.$player.querySelector<HTMLElement>(".apd-config-speed .apd-slider-dot")
+        ?.style.left,
+    ).toBe("0%");
+
+    const emittedOption: Record<string, unknown> = {
+      antiOverlap: true,
+      color: "#FFFFFF",
+      emitter: false,
+      fontSize: 20,
+      margin: [10, "75%"],
+      mode: 0,
+      modes: [0, 1, 2],
+      opacity: 0.85,
+      speed: 10,
+      synchronousPlayback: true,
+      visible: true,
+    };
+
+    art.emit("artplayerPluginDanmuku:config", emittedOption);
+
+    expect(emittedOption.speed).toBe(24);
+    expect(JSON.parse(localStorage.getItem("mixtv.playback.danmaku") ?? "{}")).toMatchObject({
+      speed: 24,
+    });
+
+    act(() => {
+      secondRoot.unmount();
     });
   });
 
