@@ -2,7 +2,11 @@ import type { Metadata } from "next";
 import { auth } from "@/auth";
 import { getFavoriteItem } from "@/modules/favorites";
 import { getPlaybackHistoryItem } from "@/modules/history";
-import { getPlaybackPageData, PlayPageShell } from "@/modules/playback";
+import {
+  getPlaybackPageData,
+  getUserAdSkipSettings,
+  PlayPageShell,
+} from "@/modules/playback";
 import {
   createPlaybackProgressStore,
   type PlaybackProgressStore,
@@ -108,5 +112,14 @@ export default async function PlayPage({ searchParams }: PlayPageProps) {
     );
   }
 
-  return <PlayPageShell initialData={result.data} />;
+  const initialAdSkipSettings = process.env.DATABASE_URL
+    ? await getUserAdSkipSettings(userId).catch(() => undefined)
+    : undefined;
+
+  return (
+    <PlayPageShell
+      initialAdSkipSettings={initialAdSkipSettings}
+      initialData={result.data}
+    />
+  );
 }

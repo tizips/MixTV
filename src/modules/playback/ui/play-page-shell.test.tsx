@@ -3414,4 +3414,141 @@ describe("PlayPageShell client playback cover", () => {
       root.unmount();
     });
   });
+
+  it("hydrates initialAdSkipSettings, persists rule changes via PUT /api/play/ad-skip, and rolls back on failure", async () => {
+    const putBodies: unknown[] = [];
+    let shouldFailPut = false;
+
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+        const url =
+          typeof input === "string"
+            ? input
+            : input instanceof URL
+              ? input.toString()
+              : input.url;
+
+        if (url === "/api/play/ad-skip" && init?.method === "PUT") {
+          const parsed = JSON.parse(String(init.body ?? "{}")) as Record<string, unknown>;
+          putBodies.push(parsed);
+          if (shouldFailPut) {
+            return new Response(JSON.stringify({ message: "数据库保存失败" }), {
+              status: 500,
+            });
+          }
+          return new Response(
+            JSON.stringify({
+              setting: parsed,
+            }),
+            { status: 200 },
+          );
+        }
+
+        return new Response(JSON.stringify({}), { status: 200 });
+      }),
+    );
+
+    const host = document.createElement("div");
+    document.body.append(host);
+    const root = createRoot(host);
+
+    await act(async () => {
+      root.render(
+        <PlayPageShell
+          initialData={createInitialData()}
+          initialAdSkipSettings={{
+            sourceRules: {
+              "dyttzyapi.com": {
+                enableAutoDetect: true,
+                enableAutoIntroOutro: true,
+                skipMode: "manual",
+                customRanges: [],
+              },
+            },
+            seriesConfigs: {
+              "dyttzyapi.com:80474": {
+                introOutroSkipMode: "auto",
+                introSeconds: 75,
+                customRanges: [],
+              },
+            },
+          }}
+        />,
+      );
+    });
+    await act(async () => {
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+
+    const openModalButton = Array.from(host.querySelectorAll("button")).find((button) =>
+      button.textContent?.includes("跳过 · 广告手动 · 片头尾自动"),
+    );
+    expect(openModalButton).toBeTruthy();
+    expect(
+      JSON.parse(localStorage.getItem("mixtv.playback.ad-skip-rules.v1") ?? "{}"),
+    ).toMatchObject({
+      "dyttzyapi.com": { skipMode: "manual" },
+    });
+
+    await act(async () => {
+      openModalButton?.click();
+      await Promise.resolve();
+    });
+
+    const offModeButton = Array.from(document.body.querySelectorAll("button")).find(
+      (button) => button.textContent?.trim() === "关闭",
+    );
+    expect(offModeButton).toBeTruthy();
+
+    await act(async () => {
+      offModeButton?.click();
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+
+    expect(putBodies).toEqual([
+      {
+        scope: "source",
+        key: "dyttzyapi.com",
+        rule: expect.objectContaining({ skipMode: "off" }),
+      },
+    ]);
+    expect(
+      Array.from(host.querySelectorAll("button")).some((button) =>
+        button.textContent?.includes("跳过 · 广告关 · 片头尾自动"),
+      ),
+    ).toBe(true);
+
+    // Next update fails and should roll back to "off" and report the error toast.
+    shouldFailPut = true;
+    const autoModeButton = Array.from(document.body.querySelectorAll("button")).find(
+      (button) => button.textContent?.trim() === "自动跳过",
+    );
+    expect(autoModeButton).toBeTruthy();
+
+    await act(async () => {
+      autoModeButton?.click();
+      await Promise.resolve();
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+
+    expect(toastState.error).toHaveBeenCalledWith("数据库保存失败");
+    expect(
+      Array.from(host.querySelectorAll("button")).some((button) =>
+        button.textContent?.includes("跳过 · 广告关 · 片头尾自动"),
+      ),
+    ).toBe(true);
+    expect(
+      JSON.parse(localStorage.getItem("mixtv.playback.ad-skip-rules.v1") ?? "{}"),
+    ).toMatchObject({
+      "dyttzyapi.com": { skipMode: "off" },
+    });
+
+    act(() => {
+      root.unmount();
+    });
+  });
 });

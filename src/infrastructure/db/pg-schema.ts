@@ -139,4 +139,16 @@ CREATE INDEX IF NOT EXISTS idx_traffic_stats_day_key
 
 CREATE INDEX IF NOT EXISTS idx_traffic_stats_expires_at
   ON traffic_stats (expires_at);
+
+CREATE TABLE IF NOT EXISTS playback_ad_skip_rules (
+  user_id TEXT NOT NULL,
+  scope TEXT NOT NULL,
+  target_key TEXT NOT NULL,
+  config JSONB NOT NULL,
+  updated_at TIMESTAMPTZ NOT NULL,
+  PRIMARY KEY (user_id, scope, target_key)
+);
+
+CREATE INDEX IF NOT EXISTS idx_playback_ad_skip_rules_user_scope
+  ON playback_ad_skip_rules (user_id, scope);
 `;

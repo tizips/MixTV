@@ -48,6 +48,11 @@ export interface SeriesAdSkipConfig {
   customRanges: AdSkipRange[];
 }
 
+export interface UserAdSkipSettings {
+  sourceRules: Record<string, SourceAdSkipRule>;
+  seriesConfigs: Record<string, SeriesAdSkipConfig>;
+}
+
 export interface HlsFragmentLike {
   start: number;
   duration: number;
@@ -761,7 +766,7 @@ function normalizeDurationSeconds(raw: unknown): number | undefined {
   return value;
 }
 
-function normalizeSourceAdSkipRule(raw: unknown): SourceAdSkipRule {
+export function normalizeSourceAdSkipRule(raw: unknown): SourceAdSkipRule {
   if (!raw || typeof raw !== "object" || Array.isArray(raw)) {
     return cloneDefaultRule();
   }
@@ -797,7 +802,7 @@ function normalizeSourceAdSkipRule(raw: unknown): SourceAdSkipRule {
   };
 }
 
-function normalizeSeriesAdSkipConfig(raw: unknown): SeriesAdSkipConfig {
+export function normalizeSeriesAdSkipConfig(raw: unknown): SeriesAdSkipConfig {
   if (!raw || typeof raw !== "object" || Array.isArray(raw)) {
     return cloneDefaultSeriesConfig();
   }
@@ -885,6 +890,60 @@ function writeStoredRuleMap<T>(storageKey: string, value: Record<string, T>) {
   } catch {
     // Ignore storage write errors (e.g. private browsing quota).
   }
+}
+
+export function isEmptySeriesAdSkipConfig(config: SeriesAdSkipConfig): boolean {
+  return (
+    config.skipMode === undefined &&
+    config.introOutroSkipMode === undefined &&
+    config.enableAutoDetect === undefined &&
+    config.enableAutoIntroOutro === undefined &&
+    config.introSeconds === undefined &&
+    config.outroSeconds === undefined &&
+    config.customRanges.length === 0
+  );
+}
+
+export function replaceAllSourceAdSkipRules(
+  rules: Record<string, SourceAdSkipRule>,
+): Record<string, SourceAdSkipRule> {
+  const nextRules: Record<string, SourceAdSkipRule> = {};
+
+  for (const [key, value] of Object.entries(rules)) {
+    const normalizedKey = key.trim();
+
+    if (normalizedKey) {
+      nextRules[normalizedKey] = normalizeSourceAdSkipRule(value);
+    }
+  }
+
+  writeStoredRuleMap(adSkipStorageKey, nextRules);
+
+  return nextRules;
+}
+
+export function replaceAllSeriesAdSkipConfigs(
+  configs: Record<string, SeriesAdSkipConfig>,
+): Record<string, SeriesAdSkipConfig> {
+  const nextConfigs: Record<string, SeriesAdSkipConfig> = {};
+
+  for (const [key, value] of Object.entries(configs)) {
+    const normalizedKey = key.trim();
+
+    if (!normalizedKey) {
+      continue;
+    }
+
+    const normalizedConfig = normalizeSeriesAdSkipConfig(value);
+
+    if (!isEmptySeriesAdSkipConfig(normalizedConfig)) {
+      nextConfigs[normalizedKey] = normalizedConfig;
+    }
+  }
+
+  writeStoredRuleMap(seriesAdSkipStorageKey, nextConfigs);
+
+  return nextConfigs;
 }
 
 export function readAllSourceAdSkipRules(): Record<string, SourceAdSkipRule> {
@@ -980,14 +1039,7 @@ export function saveSeriesAdSkipConfig(
   }
 
   const normalizedConfig = normalizeSeriesAdSkipConfig(config);
-  const isEmpty =
-    normalizedConfig.skipMode === undefined &&
-    normalizedConfig.introOutroSkipMode === undefined &&
-    normalizedConfig.enableAutoDetect === undefined &&
-    normalizedConfig.enableAutoIntroOutro === undefined &&
-    normalizedConfig.introSeconds === undefined &&
-    normalizedConfig.outroSeconds === undefined &&
-    normalizedConfig.customRanges.length === 0;
+  const isEmpty = isEmptySeriesAdSkipConfig(normalizedConfig);
 
   const nextConfigs: Record<string, SeriesAdSkipConfig> = { ...allConfigs };
 

@@ -7,6 +7,7 @@ export interface FakePgSeed {
   video_sources?: Array<Record<string, unknown>>;
   favorites?: Array<Record<string, unknown>>;
   playback_progress?: Array<Record<string, unknown>>;
+  playback_ad_skip_rules?: Array<Record<string, unknown>>;
   search_histories?: Array<{ user_id: string; keyword: string; searched_at: number }>;
   media_search_cache?: Array<Record<string, unknown>>;
   playback_detail_cache?: Array<Record<string, unknown>>;
@@ -42,6 +43,7 @@ export function createFakePgDb(seed: FakePgSeed = {}): DbPort & {
     video_sources: cloneState(seed.video_sources ?? []),
     favorites: cloneState(seed.favorites ?? []),
     playback_progress: cloneState(seed.playback_progress ?? []),
+    playback_ad_skip_rules: cloneState(seed.playback_ad_skip_rules ?? []),
     search_histories: cloneState(seed.search_histories ?? []),
     media_search_cache: cloneState(seed.media_search_cache ?? []),
     playback_detail_cache: cloneState(seed.playback_detail_cache ?? []),
@@ -551,6 +553,50 @@ export function createFakePgDb(seed: FakePgSeed = {}): DbPort & {
         (item) => dayKeys.has(item.day_key) && isNotExpired(item.expires_at),
       );
       return { rows: rows as TRow[], rowCount: rows.length };
+    }
+
+    // playback_ad_skip_rules
+    if (sql.startsWith("SELECT scope, target_key, config FROM playback_ad_skip_rules WHERE user_id = $1")) {
+      const rows = state.playback_ad_skip_rules
+        .filter((item) => item.user_id === params[0])
+        .map((item) => ({
+          scope: item.scope,
+          target_key: item.target_key,
+          config: item.config,
+        }));
+      return { rows: rows as TRow[], rowCount: rows.length };
+    }
+
+    if (sql.startsWith("INSERT INTO playback_ad_skip_rules")) {
+      const [user_id, scope, target_key, rawConfig, updated_at] = params;
+      const config =
+        typeof rawConfig === "string"
+          ? (JSON.parse(rawConfig) as Record<string, unknown>)
+          : (rawConfig as Record<string, unknown>);
+      const idx = state.playback_ad_skip_rules.findIndex(
+        (item) => item.user_id === user_id && item.scope === scope && item.target_key === target_key,
+      );
+      const row = {
+        user_id,
+        scope,
+        target_key,
+        config,
+        updated_at,
+      };
+      if (idx >= 0) {
+        state.playback_ad_skip_rules[idx] = row;
+      } else {
+        state.playback_ad_skip_rules.push(row);
+      }
+      return { rows: [] as TRow[], rowCount: 1 };
+    }
+
+    if (sql.startsWith("DELETE FROM playback_ad_skip_rules WHERE user_id = $1 AND scope = $2 AND target_key = $3")) {
+      const before = state.playback_ad_skip_rules.length;
+      state.playback_ad_skip_rules = state.playback_ad_skip_rules.filter(
+        (item) => !(item.user_id === params[0] && item.scope === params[1] && item.target_key === params[2]),
+      );
+      return { rows: [] as TRow[], rowCount: before - state.playback_ad_skip_rules.length };
     }
 
     throw new Error(`Unhandled SQL in fakePgDb: ${sql}`);

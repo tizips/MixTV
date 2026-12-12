@@ -8,6 +8,7 @@ const authMock = vi.hoisted(() => vi.fn());
 const getFavoriteItemMock = vi.hoisted(() => vi.fn());
 const getPlaybackHistoryItemMock = vi.hoisted(() => vi.fn());
 const getPlaybackPageDataMock = vi.hoisted(() => vi.fn());
+const getUserAdSkipSettingsMock = vi.hoisted(() => vi.fn());
 const createPlaybackProgressStoreMock = vi.hoisted(() => vi.fn());
 
 vi.mock("@/auth", () => ({
@@ -38,6 +39,7 @@ vi.mock("@/modules/playback", async (importOriginal) => {
   return {
     ...actual,
     getPlaybackPageData: getPlaybackPageDataMock,
+    getUserAdSkipSettings: getUserAdSkipSettingsMock,
   };
 });
 
@@ -95,6 +97,11 @@ describe("PlayPage", () => {
     getPlaybackPageDataMock.mockResolvedValue({
       status: "error",
       error: "缺少 source 或 id 参数，无法加载播放信息。",
+    });
+    getUserAdSkipSettingsMock.mockReset();
+    getUserAdSkipSettingsMock.mockResolvedValue({
+      sourceRules: {},
+      seriesConfigs: {},
     });
     createPlaybackProgressStoreMock.mockReset();
     createPlaybackProgressStoreMock.mockReturnValue({
@@ -252,5 +259,46 @@ describe("PlayPage", () => {
 
     expect(html).toContain("第 2 集");
     expect(html).toContain("资源站标题");
+  });
+
+  it("loads persisted user ad-skip settings when DATABASE_URL is configured and tolerates load failure", async () => {
+    getPlaybackPageDataMock.mockResolvedValue({
+      status: "ready",
+      data: createInitialData(),
+    });
+    getUserAdSkipSettingsMock.mockResolvedValue({
+      sourceRules: {
+        "dyttzyapi.com": {
+          enableAutoDetect: true,
+          enableAutoIntroOutro: true,
+          skipMode: "manual",
+          customRanges: [],
+        },
+      },
+      seriesConfigs: {
+        "dyttzyapi.com:80474": {
+          introSeconds: 95,
+          customRanges: [],
+        },
+      },
+    });
+
+    const readyHtml = renderToStaticMarkup(
+      await PlayPage({
+        searchParams: Promise.resolve({ id: "80474", source: "dyttzyapi.com" }),
+      }),
+    );
+
+    expect(getUserAdSkipSettingsMock).toHaveBeenCalledWith("user-1");
+    expect(readyHtml).toContain("资源站标题");
+
+    getUserAdSkipSettingsMock.mockRejectedValueOnce(new Error("db offline"));
+    const fallbackHtml = renderToStaticMarkup(
+      await PlayPage({
+        searchParams: Promise.resolve({ id: "80474", source: "dyttzyapi.com" }),
+      }),
+    );
+
+    expect(fallbackHtml).toContain("资源站标题");
   });
 });

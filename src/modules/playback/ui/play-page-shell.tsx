@@ -52,6 +52,7 @@ import {
   type DetectedIntroOutro,
   type SeriesAdSkipConfig,
   type SourceAdSkipRule,
+  type UserAdSkipSettings,
   createSeriesAdSkipKey,
   defaultSeriesAdSkipConfig,
   defaultSourceAdSkipRule,
@@ -63,6 +64,8 @@ import {
   mergeAdSkipSegments,
   readAllSeriesAdSkipConfigs,
   readAllSourceAdSkipRules,
+  replaceAllSeriesAdSkipConfigs,
+  replaceAllSourceAdSkipRules,
   resolveEffectiveAdSkipSettings,
   saveSeriesAdSkipConfig,
   saveSourceAdSkipRule,
@@ -1157,11 +1160,13 @@ async function fetchPlaybackSourcesStream({
 }
 
 export function PlayPageShell({
+  initialAdSkipSettings,
   initialData,
   playbackKeyword,
   playbackPlaceholderError,
   playbackIndex,
 }: {
+  initialAdSkipSettings?: UserAdSkipSettings;
   initialData?: PlayPageData;
   playbackKeyword?: string;
   playbackPlaceholderError?: string;
@@ -1281,10 +1286,18 @@ export function PlayPageShell({
   const [isSourceSwitching, setIsSourceSwitching] = useState(false);
   const [adSkipRulesBySource, setAdSkipRulesBySource] = useState<
     Record<string, SourceAdSkipRule>
-  >(readAllSourceAdSkipRules);
+  >(() =>
+    initialAdSkipSettings
+      ? replaceAllSourceAdSkipRules(initialAdSkipSettings.sourceRules)
+      : readAllSourceAdSkipRules(),
+  );
   const [seriesAdConfigsByKey, setSeriesAdConfigsByKey] = useState<
     Record<string, SeriesAdSkipConfig>
-  >(readAllSeriesAdSkipConfigs);
+  >(() =>
+    initialAdSkipSettings
+      ? replaceAllSeriesAdSkipConfigs(initialAdSkipSettings.seriesConfigs)
+      : readAllSeriesAdSkipConfigs(),
+  );
   const currentSourceKey = playbackData?.progress_source?.trim() ?? "";
   const currentResourceId = playbackData?.progress_id?.trim() ?? "";
   const currentSeriesAdKey = createSeriesAdSkipKey(
@@ -1299,6 +1312,16 @@ export function PlayPageShell({
     : defaultSeriesAdSkipConfig;
   const adSkipRuleRef = useRef(adSkipRule);
   const seriesAdConfigRef = useRef(seriesAdConfig);
+  const adSkipRulesBySourceRef = useRef(adSkipRulesBySource);
+  const seriesAdConfigsByKeyRef = useRef(seriesAdConfigsByKey);
+  const currentSourceKeyRef = useRef(currentSourceKey);
+  const currentSeriesAdKeyRef = useRef(currentSeriesAdKey);
+  const adSkipSaveSeqRef = useRef<Record<string, number>>({});
+  const appliedInitialAdSkipSettingsRef = useRef<UserAdSkipSettings | undefined>(
+    initialAdSkipSettings,
+  );
+  const hasSyncedInitialAdSkipRef = useRef(false);
+  const hasFetchedAdSkipRef = useRef(false);
   const [detectedAdState, setDetectedAdState] = useState<{
     contextKey: string;
     segments: AdSkipSegment[];
@@ -1755,6 +1778,116 @@ export function PlayPageShell({
     seriesAdConfigRef.current = seriesAdConfig;
   }, [seriesAdConfig]);
   useEffect(() => {
+    adSkipRulesBySourceRef.current = adSkipRulesBySource;
+  }, [adSkipRulesBySource]);
+  useEffect(() => {
+    seriesAdConfigsByKeyRef.current = seriesAdConfigsByKey;
+  }, [seriesAdConfigsByKey]);
+  useEffect(() => {
+    currentSourceKeyRef.current = currentSourceKey;
+  }, [currentSourceKey]);
+  useEffect(() => {
+    currentSeriesAdKeyRef.current = currentSeriesAdKey;
+  }, [currentSeriesAdKey]);
+  useEffect(() => {
+    if (initialAdSkipSettings) {
+      if (appliedInitialAdSkipSettingsRef.current !== initialAdSkipSettings) {
+        appliedInitialAdSkipSettingsRef.current = initialAdSkipSettings;
+        const syncedRules = replaceAllSourceAdSkipRules(
+          initialAdSkipSettings.sourceRules,
+        );
+        const syncedConfigs = replaceAllSeriesAdSkipConfigs(
+          initialAdSkipSettings.seriesConfigs,
+        );
+        adSkipRulesBySourceRef.current = syncedRules;
+        seriesAdConfigsByKeyRef.current = syncedConfigs;
+        setAdSkipRulesBySource(syncedRules);
+        setSeriesAdConfigsByKey(syncedConfigs);
+        adSkipRuleRef.current = currentSourceKeyRef.current
+          ? (syncedRules[currentSourceKeyRef.current] ?? defaultSourceAdSkipRule)
+          : defaultSourceAdSkipRule;
+        seriesAdConfigRef.current = currentSeriesAdKeyRef.current
+          ? (syncedConfigs[currentSeriesAdKeyRef.current] ??
+            defaultSeriesAdSkipConfig)
+          : defaultSeriesAdSkipConfig;
+        hasSyncedInitialAdSkipRef.current = true;
+      } else if (!hasSyncedInitialAdSkipRef.current) {
+        hasSyncedInitialAdSkipRef.current = true;
+        replaceAllSourceAdSkipRules(adSkipRulesBySourceRef.current);
+        replaceAllSeriesAdSkipConfigs(seriesAdConfigsByKeyRef.current);
+      }
+      return;
+    }
+
+    if (!playbackData || hasFetchedAdSkipRef.current) {
+      return;
+    }
+
+    const controller = new AbortController();
+    void (async () => {
+      try {
+        const response = await fetch("/api/play/ad-skip", {
+          signal: controller.signal,
+        });
+        if (!response.ok || controller.signal.aborted) {
+          return;
+        }
+        const payload = (await response.json().catch(() => null)) as unknown;
+        if (
+          controller.signal.aborted ||
+          !payload ||
+          typeof payload !== "object" ||
+          Array.isArray(payload)
+        ) {
+          return;
+        }
+        const record = payload as {
+          sourceRules?: unknown;
+          seriesConfigs?: unknown;
+        };
+        if (
+          !record.sourceRules ||
+          typeof record.sourceRules !== "object" ||
+          Array.isArray(record.sourceRules) ||
+          !record.seriesConfigs ||
+          typeof record.seriesConfigs !== "object" ||
+          Array.isArray(record.seriesConfigs)
+        ) {
+          return;
+        }
+
+        hasFetchedAdSkipRef.current = true;
+        if (Object.keys(adSkipSaveSeqRef.current).length > 0) {
+          return;
+        }
+
+        const syncedRules = replaceAllSourceAdSkipRules(
+          record.sourceRules as Record<string, SourceAdSkipRule>,
+        );
+        const syncedConfigs = replaceAllSeriesAdSkipConfigs(
+          record.seriesConfigs as Record<string, SeriesAdSkipConfig>,
+        );
+        adSkipRulesBySourceRef.current = syncedRules;
+        seriesAdConfigsByKeyRef.current = syncedConfigs;
+        setAdSkipRulesBySource(syncedRules);
+        setSeriesAdConfigsByKey(syncedConfigs);
+        adSkipRuleRef.current = currentSourceKeyRef.current
+          ? (syncedRules[currentSourceKeyRef.current] ?? defaultSourceAdSkipRule)
+          : defaultSourceAdSkipRule;
+        seriesAdConfigRef.current = currentSeriesAdKeyRef.current
+          ? (syncedConfigs[currentSeriesAdKeyRef.current] ??
+            defaultSeriesAdSkipConfig)
+          : defaultSeriesAdSkipConfig;
+      } catch {
+        // Keep localStorage cache fallback when network or auth is unavailable.
+      }
+    })();
+
+    return () => {
+      controller.abort();
+    };
+  }, [initialAdSkipSettings, playbackData]);
+  useEffect(() => {
     hasNextEpisodeRef.current = hasNextEpisode;
   }, [hasNextEpisode]);
   useEffect(() => {
@@ -1960,53 +2093,198 @@ export function PlayPageShell({
   useEffect(() => {
     evaluatePlaybackAdSkipRef.current = evaluatePlaybackAdSkip;
   }, [evaluatePlaybackAdSkip]);
+  const syncAdSkipEvaluationState = useCallback(
+    (rule: SourceAdSkipRule, seriesConfig: SeriesAdSkipConfig) => {
+      const nextEffective = resolveEffectiveAdSkipSettings(
+        rule,
+        seriesConfig,
+        detectedIntroOutroRef.current,
+      );
+      if (
+        nextEffective.adSkipMode === "off" &&
+        nextEffective.introOutroSkipMode === "off"
+      ) {
+        setActiveAdState(null);
+      } else if (artPlayerRef.current) {
+        evaluatePlaybackAdSkip(artPlayerRef.current);
+      }
+    },
+    [evaluatePlaybackAdSkip],
+  );
   const handleAdSkipRuleChange = useCallback(
     (nextRule: SourceAdSkipRule) => {
-      const nextRules = saveSourceAdSkipRule(currentSourceKey, nextRule);
+      const sourceKey = currentSourceKey;
+      const previousRule = sourceKey
+        ? adSkipRulesBySourceRef.current[sourceKey]
+        : undefined;
+      const nextRules = saveSourceAdSkipRule(sourceKey, nextRule);
+      adSkipRulesBySourceRef.current = nextRules;
       adSkipRuleRef.current = nextRule;
       setAdSkipRulesBySource(nextRules);
       autoSkippedSegmentKeysRef.current.clear();
       pendingAutoSkipRef.current = null;
+      syncAdSkipEvaluationState(nextRule, seriesAdConfigRef.current);
 
-      const nextEffective = resolveEffectiveAdSkipSettings(
-        nextRule,
-        seriesAdConfigRef.current,
-        detectedIntroOutroRef.current,
-      );
-      if (
-        nextEffective.adSkipMode === "off" &&
-        nextEffective.introOutroSkipMode === "off"
-      ) {
-        setActiveAdState(null);
-      } else if (artPlayerRef.current) {
-        evaluatePlaybackAdSkip(artPlayerRef.current);
+      if (!sourceKey) {
+        return;
       }
+
+      const seqKey = `source:${sourceKey}`;
+      const nextSeq = (adSkipSaveSeqRef.current[seqKey] ?? 0) + 1;
+      adSkipSaveSeqRef.current[seqKey] = nextSeq;
+
+      void (async () => {
+        try {
+          const response = await fetch("/api/play/ad-skip", {
+            method: "PUT",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({
+              scope: "source",
+              key: sourceKey,
+              rule: nextRule,
+            }),
+          });
+          const payload = (await response.json().catch(() => null)) as {
+            message?: string;
+            setting?: { scope?: string; key?: string; rule?: SourceAdSkipRule };
+          } | null;
+
+          if (adSkipSaveSeqRef.current[seqKey] !== nextSeq) {
+            return;
+          }
+
+          if (!response.ok || !payload?.setting?.rule) {
+            throw new Error(payload?.message || "保存跳过设置失败，已恢复原设置");
+          }
+
+          const settledRules = saveSourceAdSkipRule(
+            sourceKey,
+            payload.setting.rule,
+          );
+          adSkipRulesBySourceRef.current = settledRules;
+          setAdSkipRulesBySource(settledRules);
+          if (sourceKey === currentSourceKeyRef.current) {
+            adSkipRuleRef.current = payload.setting.rule;
+          }
+        } catch (error) {
+          if (adSkipSaveSeqRef.current[seqKey] !== nextSeq) {
+            return;
+          }
+
+          const nextRollbackMap = { ...adSkipRulesBySourceRef.current };
+          if (previousRule) {
+            nextRollbackMap[sourceKey] = previousRule;
+          } else {
+            delete nextRollbackMap[sourceKey];
+          }
+          const rolledBackRules = replaceAllSourceAdSkipRules(nextRollbackMap);
+          adSkipRulesBySourceRef.current = rolledBackRules;
+          setAdSkipRulesBySource(rolledBackRules);
+          if (sourceKey === currentSourceKeyRef.current) {
+            const restoredRule =
+              rolledBackRules[sourceKey] ?? defaultSourceAdSkipRule;
+            adSkipRuleRef.current = restoredRule;
+            syncAdSkipEvaluationState(restoredRule, seriesAdConfigRef.current);
+          }
+          message.error(
+            error instanceof Error && error.message
+              ? error.message
+              : "保存跳过设置失败，已恢复原设置",
+          );
+        }
+      })();
     },
-    [currentSourceKey, evaluatePlaybackAdSkip],
+    [currentSourceKey, message, syncAdSkipEvaluationState],
   );
   const handleSeriesAdConfigChange = useCallback(
     (nextConfig: SeriesAdSkipConfig) => {
-      const nextConfigs = saveSeriesAdSkipConfig(currentSeriesAdKey, nextConfig);
+      const seriesKey = currentSeriesAdKey;
+      const previousConfig = seriesKey
+        ? seriesAdConfigsByKeyRef.current[seriesKey]
+        : undefined;
+      const nextConfigs = saveSeriesAdSkipConfig(seriesKey, nextConfig);
+      seriesAdConfigsByKeyRef.current = nextConfigs;
       seriesAdConfigRef.current = nextConfig;
       setSeriesAdConfigsByKey(nextConfigs);
       autoSkippedSegmentKeysRef.current.clear();
       pendingAutoSkipRef.current = null;
+      syncAdSkipEvaluationState(adSkipRuleRef.current, nextConfig);
 
-      const nextEffective = resolveEffectiveAdSkipSettings(
-        adSkipRuleRef.current,
-        nextConfig,
-        detectedIntroOutroRef.current,
-      );
-      if (
-        nextEffective.adSkipMode === "off" &&
-        nextEffective.introOutroSkipMode === "off"
-      ) {
-        setActiveAdState(null);
-      } else if (artPlayerRef.current) {
-        evaluatePlaybackAdSkip(artPlayerRef.current);
+      if (!seriesKey) {
+        return;
       }
+
+      const seqKey = `series:${seriesKey}`;
+      const nextSeq = (adSkipSaveSeqRef.current[seqKey] ?? 0) + 1;
+      adSkipSaveSeqRef.current[seqKey] = nextSeq;
+
+      void (async () => {
+        try {
+          const response = await fetch("/api/play/ad-skip", {
+            method: "PUT",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({
+              scope: "series",
+              key: seriesKey,
+              config: nextConfig,
+            }),
+          });
+          const payload = (await response.json().catch(() => null)) as {
+            message?: string;
+            setting?: {
+              scope?: string;
+              key?: string;
+              config?: SeriesAdSkipConfig;
+            };
+          } | null;
+
+          if (adSkipSaveSeqRef.current[seqKey] !== nextSeq) {
+            return;
+          }
+
+          if (!response.ok || !payload?.setting?.config) {
+            throw new Error(payload?.message || "保存跳过设置失败，已恢复原设置");
+          }
+
+          const settledConfigs = saveSeriesAdSkipConfig(
+            seriesKey,
+            payload.setting.config,
+          );
+          seriesAdConfigsByKeyRef.current = settledConfigs;
+          setSeriesAdConfigsByKey(settledConfigs);
+          if (seriesKey === currentSeriesAdKeyRef.current) {
+            seriesAdConfigRef.current = payload.setting.config;
+          }
+        } catch (error) {
+          if (adSkipSaveSeqRef.current[seqKey] !== nextSeq) {
+            return;
+          }
+
+          const nextRollbackMap = { ...seriesAdConfigsByKeyRef.current };
+          if (previousConfig) {
+            nextRollbackMap[seriesKey] = previousConfig;
+          } else {
+            delete nextRollbackMap[seriesKey];
+          }
+          const rolledBackConfigs =
+            replaceAllSeriesAdSkipConfigs(nextRollbackMap);
+          seriesAdConfigsByKeyRef.current = rolledBackConfigs;
+          setSeriesAdConfigsByKey(rolledBackConfigs);
+          if (seriesKey === currentSeriesAdKeyRef.current) {
+            const restoredConfig =
+              rolledBackConfigs[seriesKey] ?? defaultSeriesAdSkipConfig;
+            seriesAdConfigRef.current = restoredConfig;
+            syncAdSkipEvaluationState(adSkipRuleRef.current, restoredConfig);
+          }
+          message.error(
+            error instanceof Error && error.message
+              ? error.message
+              : "保存跳过设置失败，已恢复原设置",
+          );
+        }
+      })();
     },
-    [currentSeriesAdKey, evaluatePlaybackAdSkip],
+    [currentSeriesAdKey, message, syncAdSkipEvaluationState],
   );
   const skipToPlaybackTime = useCallback(
     (targetSeconds: number, noticeText?: string) => {
