@@ -417,6 +417,44 @@
         box-shadow: 0 1rem 2.5rem rgb(0 0 0 / 0.32) !important;
     }
 
+    .art-video-player [data-mixtv-fullscreen-episode-title="true"] {
+        @apply backdrop-blur-2xl backdrop-saturate-180;
+
+        position: absolute;
+        top: clamp(0.85rem, 2vw, 1.35rem);
+        left: clamp(0.85rem, 2vw, 1.35rem);
+        z-index: 70;
+        display: inline-flex;
+        align-items: center;
+        gap: 0.5rem;
+        max-width: min(36rem, calc(100% - 2.5rem));
+        padding: 0.45rem 0.9rem;
+        background:
+            linear-gradient(180deg, rgb(255 255 255 / 0.2), rgb(255 255 255 / 0.06)),
+            rgb(7 10 16 / 0.52);
+        border: 1px solid rgb(255 255 255 / 0.24);
+        border-radius: 9999px;
+        box-shadow:
+            0 0.75rem 2rem rgb(0 0 0 / 0.32),
+            inset 0 1px 0 rgb(255 255 255 / 0.3),
+            inset 0 -1px 0 rgb(0 0 0 / 0.2);
+        opacity: 0;
+        visibility: hidden;
+        pointer-events: none;
+        transform: translateY(-6px);
+        transition:
+            opacity var(--art-transition-duration, 0.2s) ease,
+            transform var(--art-transition-duration, 0.2s) ease,
+            visibility var(--art-transition-duration, 0.2s) ease;
+    }
+
+    .art-video-player.art-control-show [data-mixtv-fullscreen-episode-title="true"],
+    .art-video-player.art-hover [data-mixtv-fullscreen-episode-title="true"] {
+        opacity: 1;
+        visibility: visible;
+        transform: translateY(0);
+    }
+
     @media (max-width: 640px) {
         [data-mixtv-artplayer="floating-glass-controls"] .art-video-player {
             --art-control-height: 2.1rem;
@@ -438,6 +476,13 @@
         [data-mixtv-artplayer="floating-glass-controls"] .art-video-player .art-controls .art-control {
             min-width: 2.1rem !important;
             min-height: 2.1rem !important;
+        }
+
+        .art-video-player [data-mixtv-fullscreen-episode-title="true"] {
+            top: 0.75rem;
+            left: 0.75rem;
+            max-width: calc(100% - 1.5rem);
+            padding: 0.35rem 0.75rem;
         }
     }
 

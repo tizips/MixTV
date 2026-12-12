@@ -1255,6 +1255,7 @@ export function PlayPageShell({
   );
   const [danmakuPreferences, setDanmakuPreferences] =
     useState<PlaybackDanmakuPreferences>(readStoredPlaybackDanmakuSettings);
+  const [isNativeFullscreen, setIsNativeFullscreen] = useState(false);
   const [isWebFullscreen, setIsWebFullscreen] = useState(false);
   const [playbackError, setPlaybackError] = useState<string | null>(null);
   const [isFavorite, setIsFavorite] = useState(
@@ -3127,7 +3128,8 @@ export function PlayPageShell({
         art.on("video:canplaythrough", () => {
           capturePlaybackCoverRef.current(art);
         });
-        art.on("fullscreen", () => {
+        art.on("fullscreen", (state) => {
+          setIsNativeFullscreen(Boolean(state));
           const playerEl = art.template?.$player;
           const overlayEl = skipOverlayHostRef.current;
           if (playerEl && overlayEl && overlayEl.parentElement !== playerEl) {
@@ -3193,6 +3195,8 @@ export function PlayPageShell({
       setSkipOverlayHost(null);
       setArtPlayerHost(null);
       setFullscreenHost(null);
+      setIsNativeFullscreen(false);
+      setIsWebFullscreen(false);
     };
     // Keep the Artplayer instance mounted across episode/source URL changes so
     // browser fullscreen is not torn down while switching videos.
@@ -3270,6 +3274,15 @@ export function PlayPageShell({
       if (artPlayerHost && overlayEl && overlayEl.parentElement !== artPlayerHost) {
         artPlayerHost.append(overlayEl);
       }
+
+      const isDocumentFullscreenForPlayer =
+        fsEl instanceof HTMLElement &&
+        Boolean(
+          (artPlayerHost &&
+            (fsEl === artPlayerHost || fsEl.contains(artPlayerHost))) ||
+            artContainerRef.current?.contains(fsEl),
+        );
+      setIsNativeFullscreen(isDocumentFullscreenForPlayer);
 
       if (
         fsEl instanceof HTMLElement &&
@@ -3765,6 +3778,24 @@ export function PlayPageShell({
   }
 
   const skipButtonPortalHost = fullscreenHost ?? skipOverlayHost ?? artPlayerHost;
+  const isPlayerFullscreen = isNativeFullscreen || isWebFullscreen;
+  const fullscreenEpisodeTitleOverlay = isPlayerFullscreen ? (
+    <div
+      data-mixtv-fullscreen-episode-title="true"
+      aria-live="polite"
+      className="pointer-events-none select-none"
+    >
+      <span className="min-w-0 truncate font-medium text-white/95">
+        {playbackData.title}
+      </span>
+      <span aria-hidden="true" className="shrink-0 text-white/45">
+        ·
+      </span>
+      <span className="shrink-0 text-xs font-medium text-white/80 tabular-nums">
+        第 {activeEpisode} 集
+      </span>
+    </div>
+  ) : null;
   const manualSkipButton =
     activeAdSegment &&
     getEffectiveSkipModeForSegment(
@@ -3844,6 +3875,9 @@ export function PlayPageShell({
               data-mixtv-artplayer="floating-glass-controls"
               className="absolute inset-0 z-20 h-full w-full bg-black"
             />
+            {fullscreenEpisodeTitleOverlay && skipButtonPortalHost
+              ? createPortal(fullscreenEpisodeTitleOverlay, skipButtonPortalHost)
+              : null}
             {manualSkipButton
               ? skipButtonPortalHost
                 ? createPortal(manualSkipButton, skipButtonPortalHost)

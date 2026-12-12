@@ -3551,4 +3551,117 @@ describe("PlayPageShell client playback cover", () => {
       root.unmount();
     });
   });
+
+  it("renders the top-left episode title overlay inside template.$player in native and web fullscreen and updates across episodes", async () => {
+    const initialData = createInitialData();
+    initialData.episodes = [
+      { duration: "未知", number: 1, title: "第1集" },
+      { duration: "未知", number: 2, title: "第2集" },
+    ];
+    initialData.sources = [
+      {
+        id: "episode-1",
+        latency: "在线播放",
+        name: "第1集",
+        quality: "HLS",
+        status: "流畅",
+        url: "https://media.test/1.m3u8",
+      },
+      {
+        id: "episode-2",
+        latency: "在线播放",
+        name: "第2集",
+        quality: "HLS",
+        status: "流畅",
+        url: "https://media.test/2.m3u8",
+      },
+    ];
+
+    const host = document.createElement("div");
+    document.body.append(host);
+    const root = createRoot(host);
+
+    await act(async () => {
+      root.render(<PlayPageShell initialData={initialData} />);
+    });
+    await act(async () => {
+      await Promise.resolve();
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+
+    const art = artplayerState.instances.at(-1);
+    if (!art) {
+      throw new Error("Artplayer was not initialized");
+    }
+
+    vi.spyOn(art, "switchUrl").mockImplementation(async (nextUrl: string) => {
+      art.url = nextUrl;
+    });
+
+    expect(
+      art.template.$player.querySelector('[data-mixtv-fullscreen-episode-title="true"]'),
+    ).toBeNull();
+
+    await act(async () => {
+      art.emit("fullscreen", true);
+    });
+
+    const nativeOverlay = art.template.$player.querySelector(
+      '[data-mixtv-fullscreen-episode-title="true"]',
+    );
+    expect(nativeOverlay).not.toBeNull();
+    expect(nativeOverlay?.textContent).toContain(initialData.title);
+    expect(nativeOverlay?.textContent).toContain("第 1 集");
+
+    const nextEpisodeControl = artplayerState.controls.find(
+      (control) => control.name === "mixtv-next-episode",
+    );
+    if (!nextEpisodeControl?.click) {
+      throw new Error("mixtv-next-episode control was not registered");
+    }
+
+    await act(async () => {
+      nextEpisodeControl.click?.();
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+
+    const updatedOverlay = art.template.$player.querySelector(
+      '[data-mixtv-fullscreen-episode-title="true"]',
+    );
+    expect(updatedOverlay?.textContent).toContain(initialData.title);
+    expect(updatedOverlay?.textContent).toContain("第 2 集");
+
+    await act(async () => {
+      art.emit("fullscreen", false);
+    });
+
+    expect(
+      art.template.$player.querySelector('[data-mixtv-fullscreen-episode-title="true"]'),
+    ).toBeNull();
+
+    await act(async () => {
+      art.emit("fullscreenWeb", true);
+    });
+
+    const webOverlay = art.template.$player.querySelector(
+      '[data-mixtv-fullscreen-episode-title="true"]',
+    );
+    expect(webOverlay).not.toBeNull();
+    expect(webOverlay?.textContent).toContain(initialData.title);
+    expect(webOverlay?.textContent).toContain("第 2 集");
+
+    await act(async () => {
+      art.emit("fullscreenWeb", false);
+    });
+
+    expect(
+      art.template.$player.querySelector('[data-mixtv-fullscreen-episode-title="true"]'),
+    ).toBeNull();
+
+    act(() => {
+      root.unmount();
+    });
+  });
 });
